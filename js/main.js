@@ -26,7 +26,7 @@ export class AppController {
     this.lastAnalysis = null;
     this.lastSlot = null;
     this.povOverrideFt = null;
-    this.povRenderer = new WavePovRenderer(document.getElementById("wavePovCanvas"));
+    this.povRenderer = new WavePovRenderer(document.getElementById("wavePovContainer"));
 
     this.bindEvents();
     this.renderSpotList();
@@ -122,13 +122,26 @@ export class AppController {
       this.renderSurfCams();
     });
 
-    // Fullscreen 5'7" Surfer POV Wave Visualizer
+    // Fullscreen 3D 5'7" Surfer Wave Visualizer (Three.js)
     const overlay = document.getElementById("wavePovOverlay");
-    const openPov = () => {
+    const loadingEl = document.getElementById("povLoading");
+    const loadingText = document.getElementById("povLoadingText");
+    const hintEl = document.getElementById("povCameraHint");
+
+    const openPov = async () => {
       this.povOverrideFt = null;
-      this.syncWavePov();
       overlay.classList.add("open");
       overlay.setAttribute("aria-hidden", "false");
+      if (!this.povRenderer.ready) {
+        loadingEl.classList.add("visible");
+      }
+      const ok = await this.povRenderer.ensureInitialized((msg) => {
+        loadingText.textContent = msg;
+      });
+      if (!ok) return;
+      loadingEl.classList.remove("visible");
+      this.syncWavePov();
+      this.povRenderer.applyViewMode(this.povRenderer.state.viewMode, true);
       this.povRenderer.start();
     };
     const closePov = () => {
@@ -157,24 +170,35 @@ export class AppController {
       }
     });
 
-    const modePov = document.getElementById("btnModePov");
-    const modeSide = document.getElementById("btnModeSide");
-    modePov.addEventListener("click", () => {
-      this.povRenderer.updateState({ viewMode: "pov" });
-      modePov.classList.add("active");
-      modeSide.classList.remove("active");
-    });
-    modeSide.addEventListener("click", () => {
-      this.povRenderer.updateState({ viewMode: "side" });
-      modeSide.classList.add("active");
-      modePov.classList.remove("active");
+    const modeButtons = document.querySelectorAll("[data-pov-mode]");
+    const modeHints = {
+      side: "Drag to adjust angle · Scroll to zoom",
+      pov: "Drag to look around from the board",
+      orbit: "Drag 360° around the wave · Scroll to zoom"
+    };
+    modeButtons.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const mode = btn.dataset.povMode;
+        modeButtons.forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        hintEl.textContent = modeHints[mode] || "";
+        this.povRenderer.updateState({ viewMode: mode });
+      });
     });
 
     const stanceBtn = document.getElementById("btnToggleStance");
     stanceBtn.addEventListener("click", () => {
       const next = this.povRenderer.state.stance === "standing" ? "crouched" : "standing";
       this.povRenderer.updateState({ stance: next });
-      stanceBtn.textContent = next === "standing" ? "Standing (5'7\")" : "Crouched Stance (4'6\" eyes)";
+      stanceBtn.textContent = next === "standing" ? "Standing (5'7\")" : "Crouched Riding";
+    });
+
+    const rulerBtn = document.getElementById("btnToggleRuler");
+    rulerBtn.addEventListener("click", () => {
+      const next = !this.povRenderer.state.showRuler;
+      this.povRenderer.updateState({ showRuler: next });
+      rulerBtn.classList.toggle("active", next);
+      rulerBtn.textContent = next ? "Ruler On" : "Ruler Off";
     });
 
     document.getElementById("povHeightSlider").addEventListener("input", (e) => {
@@ -212,6 +236,18 @@ export class AppController {
       ? `${(activeFt * 0.3048).toFixed(1)} m`
       : `${activeFt.toFixed(1)} ft`;
     document.getElementById("povSliderVal").textContent = htStr;
+
+    const relEl = document.getElementById("povRelScale");
+    if (relEl) {
+      relEl.textContent =
+        activeFt <= 2 ? "Ankle–Knee"
+        : activeFt <= 3.2 ? "Thigh–Waist"
+        : activeFt <= 4.7 ? "Waist–Chest"
+        : activeFt <= 6.2 ? "Head High (5'7\")"
+        : activeFt <= 8.5 ? "Overhead"
+        : activeFt <= 11.5 ? "Double Overhead"
+        : "XXL / Triple+";
+    }
 
     const tag = this.povOverrideFt !== null ? `${htStr} preview` : `${this.lastAnalysis.minFaceFt}–${this.lastAnalysis.maxFaceFt} ft live`;
     document.getElementById("povSpotHeading").textContent = `${this.currentSpot.name} · ${tag}`;

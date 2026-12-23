@@ -1,19 +1,53 @@
 /**
- * Fullscreen interactive HTML5 Canvas visualizer showing what the current wave
- * actually looks like when standing on your surfboard at 5'7" (67 in / 1.70 m).
+ * Interactive 3D WebGL Wave & 5'7" Surfer Scale Visualizer (Three.js).
  *
- * Supports two modes:
- *   1. "pov"  — First-person on-the-board perspective looking down the line
- *               toward the approaching/pitching wave face & horizon.
- *   2. "side" — Accurate side cross-section scale diagram with a 5'7" surfer
- *               silhouette standing beside a live foot/meter ruler.
+ * World scale: 1 Three.js unit === 1 foot (exact).
+ * Surfer height standing tall: 5.583 units (5'7" / 1.70 m).
+ *
+ * Camera modes:
+ *   - "side"  : Clean side cross-section view with live foot/meter ruler
+ *               comparing the 5'7" surfer directly against the curling wave face.
+ *   - "pov"   : First-person view from the surfer's eye height looking down
+ *               the surfboard nose into the peeling 3D wave face.
+ *   - "orbit" : Free 360-degree OrbitControls to inspect the wave from any angle.
  */
 export class WavePovRenderer {
-  constructor(canvas) {
-    this.canvas = canvas;
-    this.ctx = canvas.getContext("2d");
+  constructor(container) {
+    this.container = container;
+    this.THREE = null;
+    this.OrbitControls = null;
+
+    this.scene = null;
+    this.camera = null;
+    this.renderer = null;
+    this.controls = null;
+    this.ready = false;
+    this.initPromise = null;
     this.rafId = null;
     this.startTime = performance.now();
+
+    // Dynamic 3D scene handles
+    this.waveGeo = null;
+    this.waveMat = null;
+    this.waveBaseXZ = null;
+    this.foamPoints = null;
+    this.foamBase = null;
+    this.surferGroup = null;
+    this.surferRig = null;
+    this.boardGroup = null;
+    this.rulerGroup = null;
+    this.headLine = null;
+    this.lipLine = null;
+    this.skyMat = null;
+    this.sunMesh = null;
+    this.dirLight = null;
+    this.hemiLight = null;
+
+    this.cameraLerpGoal = null;
+    this.povDragYaw = 0;
+    this.povDragPitch = 0;
+    this.isPovDragging = false;
+    this.lastPointer = { x: 0, y: 0 };
 
     this.state = {
       spotName: "Melbourne Shores",
@@ -24,8 +58,9 @@ export class WavePovRenderer {
       windLabel: "Offshore",
       waterTempF: 74,
       weatherCode: 1,
-      viewMode: "pov",      // "pov" | "side"
-      stance: "standing",   // "standing" (5'3" eyes) | "crouched" (4'6" eyes)
+      viewMode: "side",      // "side" | "pov" | "orbit"
+      stance: "standing",    // "standing" (5'7") | "crouched" (~4'9" riding height)
+      showRuler: true,
       isMetric: false
     };
 
@@ -33,25 +68,928 @@ export class WavePovRenderer {
     window.addEventListener("resize", this.onResize);
   }
 
+  async ensureInitialized(onStatus) {
+    if (this.ready) return true;
+    if (this.initPromise) return this.initPromise;
+
+    this.initPromise = (async () => {
+      try {
+        if (onStatus) onStatus("Loading 3D Ocean Engine...");
+        const [threeMod, orbitMod] = await Promise.all([
+          import("three"),
+          import("three/addons/controls/OrbitControls.js")
+        ]);
+        this.THREE = threeMod;
+        this.OrbitControls = orbitMod.OrbitControls;
+        this.buildScene();
+        this.ready = true;
+        return true;
+      } catch (err) {
+        console.error("Failed to load Three.js:", err);
+        if (onStatus) {
+          onStatus("Could not load Three.js (check internet connection).");
+        }
+        this.initPromise = null;
+        return false;
+      }
+    })();
+
+    return this.initPromise;
+  }
+
+  buildScene() {
+    const THREE = this.THREE;
+    const width = Math.max(1, this.container.clientWidth || window.innerWidth);
+    const height = Math.max(1, this.container.clientHeight || window.innerHeight);
+
+    this.scene = new THREE.Scene();
+    this.scene.fog = new THREE.FogExp2(0x88cedb, 0.0095);
+
+    this.camera = new THREE.PerspectiveCamera(44, width / height, 0.1, 400);
+    this.camera.position.set(-4.5, 4.2, 22);
+
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setSize(width, height);
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.08;
+
+    this.container.innerHTML = "";
+    this.container.appendChild(this.renderer.domElement);
+
+    // OrbitControls for "side" and "orbit" inspection
+    this.controls = new this.OrbitControls(this.camera, this.renderer.domElement);
+    this.controls.enableDamping = true;
+    this.controls.dampingFactor = 0.07;
+    this.controls.maxPolarAngle = Math.PI * 0.495;
+    this.controls.minDistance = 4;
+    this.controls.maxDistance = 58;
+    this.controls.target.set(0.5, 2.8, 0);
+
+    // Drag-to-look support when in "pov" mode
+    const dom = this.renderer.domElement;
+    dom.addEventListener("pointerdown", (e) => {
+      if (this.state.viewMode !== "pov") return;
+      this.isPovDragging = true;
+      this.lastPointer = { x: e.clientX, y: e.clientY };
+    });
+    window.addEventListener("pointermove", (e) => {
+      if (!this.isPovDragging || this.state.viewMode !== "pov") return;
+      const dx = e.clientX - this.lastPointer.x;
+      const dy = e.clientY - this.lastPointer.y;
+      this.lastPointer = { x: e.clientX, y: e.clientY };
+      this.povDragYaw = Math.max(-0.85, Math.min(0.85, this.povDragYaw - dx * 0.004));
+      this.povDragPitch = Math.max(-0.35, Math.min(0.45, this.povDragPitch - dy * 0.004));
+    });
+    window.addEventListener("pointerup", () => {
+      this.isPovDragging = false;
+    });
+
+    // Lighting rig
+    this.hemiLight = new THREE.HemisphereLight(0xbef0ff, 0x0e4d5f, 1.15);
+    this.scene.add(this.hemiLight);
+
+    this.dirLight = new THREE.DirectionalLight(0xfff5dc, 2.15);
+    this.dirLight.position.set(16, 26, 18);
+    this.dirLight.castShadow = true;
+    this.dirLight.shadow.mapSize.set(1024, 1024);
+    this.dirLight.shadow.camera.near = 2;
+    this.dirLight.shadow.camera.far = 80;
+    const sc = 16;
+    this.dirLight.shadow.camera.left = -sc;
+    this.dirLight.shadow.camera.right = sc;
+    this.dirLight.shadow.camera.top = sc;
+    this.dirLight.shadow.camera.bottom = -sc;
+    this.scene.add(this.dirLight);
+
+    // Subtle mint bounce backlight from behind the crest for translucent wave lip feel
+    const rimLight = new THREE.DirectionalLight(0x76e694, 0.95);
+    rimLight.position.set(-10, 12, -22);
+    this.scene.add(rimLight);
+
+    this.buildSkyDome();
+    this.buildWaveMesh();
+    this.buildFoamParticles();
+    this.buildSurferAndBoard();
+    this.buildScaleRuler();
+
+    this.applyPalette();
+    this.applyViewMode(this.state.viewMode, true);
+  }
+
+  buildSkyDome() {
+    const THREE = this.THREE;
+    const skyGeo = new THREE.SphereGeometry(220, 32, 20);
+    this.skyMat = new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      depthWrite: false,
+      uniforms: {
+        topColor: { value: new THREE.Color(0x1f6e8c) },
+        horizonColor: { value: new THREE.Color(0x9be2ed) },
+        sunDir: { value: new THREE.Vector3(0.45, 0.32, -0.82).normalize() }
+      },
+      vertexShader: `
+        varying vec3 vWorldPos;
+        void main() {
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldPos = wp.xyz;
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 topColor;
+        uniform vec3 horizonColor;
+        uniform vec3 sunDir;
+        varying vec3 vWorldPos;
+        void main() {
+          vec3 dir = normalize(vWorldPos);
+          float h = clamp(dir.y * 1.45 + 0.08, 0.0, 1.0);
+          vec3 col = mix(horizonColor, topColor, pow(h, 0.65));
+          float sunDot = max(dot(dir, sunDir), 0.0);
+          col += vec3(1.0, 0.96, 0.84) * pow(sunDot, 22.0) * 0.42;
+          col += vec3(1.0, 0.99, 0.92) * smoothstep(0.997, 0.9995, sunDot) * 1.1;
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `
+    });
+    const sky = new THREE.Mesh(skyGeo, this.skyMat);
+    this.scene.add(sky);
+  }
+
+  buildWaveMesh() {
+    const THREE = this.THREE;
+    // Wide along the wave line (X: -48..48), deep from foreground trough to distant horizon (Z: -56..30)
+    const segX = 112;
+    const segZ = 76;
+    const widthX = 96;
+    const depthZ = 86;
+
+    this.waveGeo = new THREE.PlaneGeometry(widthX, depthZ, segX, segZ);
+    this.waveGeo.rotateX(-Math.PI / 2);
+    // Shift so foreground trough sits around z = +2..+24 and wave rises around z = -4..-12
+    this.waveGeo.translate(0, 0, -14);
+
+    const pos = this.waveGeo.attributes.position;
+    this.waveBaseXZ = new Float32Array(pos.count * 2);
+    const colors = new Float32Array(pos.count * 3);
+    for (let i = 0; i < pos.count; i++) {
+      this.waveBaseXZ[i * 2] = pos.getX(i);
+      this.waveBaseXZ[i * 2 + 1] = pos.getZ(i);
+      colors[i * 3] = 0.2;
+      colors[i * 3 + 1] = 0.55;
+      colors[i * 3 + 2] = 0.62;
+    }
+    this.waveGeo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+
+    this.waveMat = new THREE.MeshPhysicalMaterial({
+      vertexColors: true,
+      roughness: 0.16,
+      metalness: 0.04,
+      transmission: 0.0,
+      clearcoat: 0.9,
+      clearcoatRoughness: 0.12,
+      reflectivity: 0.9,
+      side: THREE.DoubleSide
+    });
+
+    const waveMesh = new THREE.Mesh(this.waveGeo, this.waveMat);
+    waveMesh.receiveShadow = true;
+    this.scene.add(waveMesh);
+  }
+
+  buildFoamParticles() {
+    const THREE = this.THREE;
+    const count = 420;
+    const positions = new Float32Array(count * 3);
+    this.foamBase = [];
+
+    for (let i = 0; i < count; i++) {
+      const alongX = -22 + Math.random() * 29; // Breaking mostly left-of-center and peeling right
+      const jitterZ = (Math.random() - 0.5) * 1.8;
+      const jitterY = Math.random() * 1.2;
+      const speed = 0.4 + Math.random() * 1.3;
+      const phase = Math.random() * Math.PI * 2;
+      const isSpray = Math.random() > 0.52;
+      this.foamBase.push({ alongX, jitterZ, jitterY, speed, phase, isSpray });
+
+      positions[i * 3] = alongX;
+      positions[i * 3 + 1] = 2 + jitterY;
+      positions[i * 3 + 2] = -3 + jitterZ;
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+
+    // Soft circular particle sprite
+    const spCanvas = document.createElement("canvas");
+    spCanvas.width = 64;
+    spCanvas.height = 64;
+    const sctx = spCanvas.getContext("2d");
+    const grad = sctx.createRadialGradient(32, 32, 2, 32, 32, 30);
+    grad.addColorStop(0, "rgba(255,255,255,0.95)");
+    grad.addColorStop(0.55, "rgba(235,252,250,0.55)");
+    grad.addColorStop(1, "rgba(255,255,255,0)");
+    sctx.fillStyle = grad;
+    sctx.fillRect(0, 0, 64, 64);
+
+    const tex = new THREE.CanvasTexture(spCanvas);
+    const mat = new THREE.PointsMaterial({
+      map: tex,
+      size: 1.05,
+      transparent: true,
+      opacity: 0.78,
+      depthWrite: false,
+      blending: THREE.NormalBlending
+    });
+
+    this.foamPoints = new THREE.Points(geo, mat);
+    this.scene.add(this.foamPoints);
+  }
+
+  /**
+   * Builds a sculpted 6'0" shortboard + anatomically proportioned 5'7" surfer.
+   * Local Y=0 is the bottom of the surfer's feet resting on the surfboard deck.
+   */
+  buildSurferAndBoard() {
+    const THREE = this.THREE;
+    this.boardGroup = new THREE.Group();
+    this.boardGroup.position.set(1.2, 0.25, 2.5);
+    this.scene.add(this.boardGroup);
+
+    // --- 1. Sculpted 6'0" Shortboard (oriented along +X down the line) ---
+    const boardShape = new THREE.Shape();
+    // Nose at +3.1, tail at -2.9 (6.0 ft long), max width ~1.65 ft
+    boardShape.moveTo(3.15, 0);
+    boardShape.bezierCurveTo(2.4, 0.62, 0.9, 0.92, -0.4, 0.86);
+    boardShape.bezierCurveTo(-1.6, 0.78, -2.5, 0.56, -2.85, 0.26);
+    boardShape.lineTo(-2.95, 0);
+    boardShape.lineTo(-2.85, -0.26);
+    boardShape.bezierCurveTo(-2.5, -0.56, -1.6, -0.78, -0.4, -0.86);
+    boardShape.bezierCurveTo(0.9, -0.92, 2.4, -0.62, 3.15, 0);
+
+    const boardGeo = new THREE.ExtrudeGeometry(boardShape, {
+      depth: 0.14,
+      bevelEnabled: true,
+      bevelThickness: 0.06,
+      bevelSize: 0.05,
+      bevelSegments: 4,
+      curveSegments: 24
+    });
+    boardGeo.rotateX(-Math.PI / 2);
+
+    // Add gentle upward nose rocker along +X
+    const bPos = boardGeo.attributes.position;
+    for (let i = 0; i < bPos.count; i++) {
+      const bx = bPos.getX(i);
+      const rocker = bx > 0.6 ? Math.pow((bx - 0.6) / 2.55, 2) * 0.42 : Math.pow(Math.min(0, bx + 0.8) / 2.2, 2) * 0.14;
+      bPos.setY(i, bPos.getY(i) + rocker);
+    }
+    boardGeo.computeVertexNormals();
+
+    const boardMat = new THREE.MeshPhysicalMaterial({
+      color: 0xf7fbfc,
+      roughness: 0.22,
+      clearcoat: 0.85,
+      clearcoatRoughness: 0.15
+    });
+    const boardMesh = new THREE.Mesh(boardGeo, boardMat);
+    boardMesh.castShadow = true;
+    boardMesh.receiveShadow = true;
+    this.boardGroup.add(boardMesh);
+
+    // Signature mint nose stripe (#76E694)
+    const stripeMat = new THREE.MeshStandardMaterial({ color: 0x76e694, roughness: 0.3 });
+    const stripe = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.04, 1.15), stripeMat);
+    stripe.position.set(1.55, 0.22, 0);
+    stripe.rotation.z = 0.09;
+    this.boardGroup.add(stripe);
+
+    // Wooden center stringer
+    const stringer = new THREE.Mesh(
+      new THREE.BoxGeometry(5.6, 0.03, 0.045),
+      new THREE.MeshStandardMaterial({ color: 0x3b8ea0, roughness: 0.45 })
+    );
+    stringer.position.set(0.05, 0.21, 0);
+    this.boardGroup.add(stringer);
+
+    // Tail traction pad
+    const pad = new THREE.Mesh(
+      new THREE.BoxGeometry(1.1, 0.04, 0.92),
+      new THREE.MeshStandardMaterial({ color: 0x0b2a30, roughness: 0.9 })
+    );
+    pad.position.set(-1.95, 0.22, 0);
+    this.boardGroup.add(pad);
+
+    // Thruster fins (3 fins under tail)
+    const finGeo = new THREE.ConeGeometry(0.18, 0.42, 4);
+    finGeo.scale(1.4, 1, 0.22);
+    const finMat = new THREE.MeshStandardMaterial({ color: 0x0b2a30, roughness: 0.35 });
+    const centerFin = new THREE.Mesh(finGeo, finMat);
+    centerFin.rotation.x = Math.PI;
+    centerFin.position.set(-2.25, -0.18, 0);
+    this.boardGroup.add(centerFin);
+
+    [-0.44, 0.44].forEach((fz) => {
+      const sideFin = new THREE.Mesh(finGeo, finMat);
+      sideFin.rotation.x = Math.PI;
+      sideFin.position.set(-1.68, -0.16, fz);
+      this.boardGroup.add(sideFin);
+    });
+
+    // --- 2. Sculpted 5'7" Surfer (5.583 ft tall standing) ---
+    const suitDark = new THREE.MeshStandardMaterial({ color: 0x0b2a30, roughness: 0.58, metalness: 0.08 });
+    const suitTeal = new THREE.MeshStandardMaterial({ color: 0x3b8ea0, roughness: 0.5, metalness: 0.1 });
+    const suitMint = new THREE.MeshStandardMaterial({ color: 0x76e694, roughness: 0.42 });
+    const skinMat = new THREE.MeshStandardMaterial({ color: 0xdba982, roughness: 0.68 });
+    const hairMat = new THREE.MeshStandardMaterial({ color: 0x261d17, roughness: 0.82 });
+
+    this.surferGroup = new THREE.Group();
+    this.surferGroup.position.set(-0.2, 0.22, 0);
+    this.boardGroup.add(this.surferGroup);
+
+    const pelvis = new THREE.Group();
+    pelvis.position.set(0, 2.88, 0);
+    this.surferGroup.add(pelvis);
+
+    // Hips / shorts band
+    const hipMesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.42, 0.22, 8, 16), suitDark);
+    hipMesh.rotation.z = Math.PI / 2;
+    hipMesh.scale.set(0.75, 1.0, 0.72);
+    hipMesh.castShadow = true;
+    pelvis.add(hipMesh);
+
+    // Torso (tapered chest wetsuit with teal side panels)
+    const torsoGroup = new THREE.Group();
+    torsoGroup.position.set(0, 0.15, 0);
+    pelvis.add(torsoGroup);
+
+    const abdomen = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.36, 0.95, 18), suitDark);
+    abdomen.position.set(0, 0.5, 0);
+    abdomen.scale.set(0.78, 1, 1.0);
+    abdomen.castShadow = true;
+    torsoGroup.add(abdomen);
+
+    const chest = new THREE.Mesh(new THREE.CapsuleGeometry(0.46, 0.42, 10, 18), suitTeal);
+    chest.position.set(0, 1.18, 0);
+    chest.rotation.x = Math.PI / 2;
+    chest.scale.set(0.76, 1.05, 0.78);
+    chest.castShadow = true;
+    torsoGroup.add(chest);
+
+    // Crisp mint shoulder seam stripe
+    const collarStripe = new THREE.Mesh(new THREE.TorusGeometry(0.28, 0.045, 8, 20), suitMint);
+    collarStripe.rotation.x = Math.PI / 2;
+    collarStripe.position.set(0, 1.56, 0);
+    torsoGroup.add(collarStripe);
+
+    // Neck + Head (top of head reaches exact y = 5.583 ft standing!)
+    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.19, 0.3, 14), skinMat);
+    neck.position.set(0, 1.66, 0);
+    torsoGroup.add(neck);
+
+    const headGroup = new THREE.Group();
+    headGroup.position.set(0.06, 2.08, 0);
+    torsoGroup.add(headGroup);
+
+    const skull = new THREE.Mesh(new THREE.SphereGeometry(0.39, 20, 18), skinMat);
+    skull.scale.set(0.95, 1.12, 0.9);
+    skull.castShadow = true;
+    headGroup.add(skull);
+
+    // Sculpted hair cap
+    const hair = new THREE.Mesh(
+      new THREE.SphereGeometry(0.41, 18, 14, 0, Math.PI * 2, 0, Math.PI * 0.58),
+      hairMat
+    );
+    hair.position.set(-0.03, 0.07, 0);
+    hair.scale.set(0.98, 1.05, 0.94);
+    headGroup.add(hair);
+
+    // Subtle surfer sunglasses / visor facing down the line (+X)
+    const shades = new THREE.Mesh(
+      new THREE.BoxGeometry(0.12, 0.13, 0.48),
+      new THREE.MeshStandardMaterial({ color: 0x101820, roughness: 0.2, metalness: 0.6 })
+    );
+    shades.position.set(0.34, 0.04, 0);
+    headGroup.add(shades);
+
+    // Limb factory with thigh/calf/foot or upper/forearm/hand
+    const makeLimb = (len, rTop, rBot, mat) => {
+      const g = new THREE.Group();
+      const mesh = new THREE.Mesh(new THREE.CapsuleGeometry((rTop + rBot) / 2, Math.max(0.05, len - (rTop + rBot)), 8, 12), mat);
+      mesh.position.set(0, -len / 2, 0);
+      mesh.castShadow = true;
+      g.add(mesh);
+      return g;
+    };
+
+    // Left (Back) Leg & Right (Front) Leg
+    const backHip = new THREE.Group();
+    backHip.position.set(-0.34, -0.05, 0.14);
+    pelvis.add(backHip);
+    const backThigh = makeLimb(1.38, 0.23, 0.18, suitDark);
+    backHip.add(backThigh);
+    const backKnee = new THREE.Group();
+    backKnee.position.set(0, -1.34, 0);
+    backThigh.add(backKnee);
+    const backShin = makeLimb(1.34, 0.17, 0.12, suitDark);
+    backKnee.add(backShin);
+    const backFoot = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.14, 0.22), skinMat);
+    backFoot.position.set(0.06, -1.38, 0);
+    backShin.add(backFoot);
+
+    const frontHip = new THREE.Group();
+    frontHip.position.set(0.34, -0.05, -0.1);
+    pelvis.add(frontHip);
+    const frontThigh = makeLimb(1.38, 0.23, 0.18, suitDark);
+    frontHip.add(frontThigh);
+    const frontKnee = new THREE.Group();
+    frontKnee.position.set(0, -1.34, 0);
+    frontThigh.add(frontKnee);
+    const frontShin = makeLimb(1.34, 0.17, 0.12, suitDark);
+    frontKnee.add(frontShin);
+    const frontFoot = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.14, 0.22), skinMat);
+    frontFoot.position.set(0.08, -1.38, 0);
+    frontShin.add(frontFoot);
+
+    // Arms (balanced surf stance)
+    const frontShoulder = new THREE.Group();
+    frontShoulder.position.set(0.18, 1.38, -0.58);
+    torsoGroup.add(frontShoulder);
+    const frontUpper = makeLimb(1.02, 0.14, 0.12, suitTeal);
+    frontShoulder.add(frontUpper);
+    const frontElbow = new THREE.Group();
+    frontElbow.position.set(0, -0.96, 0);
+    frontUpper.add(frontElbow);
+    const frontFore = makeLimb(0.92, 0.11, 0.08, suitDark);
+    frontElbow.add(frontFore);
+    const frontHand = new THREE.Mesh(new THREE.SphereGeometry(0.1, 10, 10), skinMat);
+    frontHand.position.set(0, -0.94, 0);
+    frontFore.add(frontHand);
+
+    const backShoulder = new THREE.Group();
+    backShoulder.position.set(-0.18, 1.38, 0.58);
+    torsoGroup.add(backShoulder);
+    const backUpper = makeLimb(1.02, 0.14, 0.12, suitTeal);
+    backShoulder.add(backUpper);
+    const backElbow = new THREE.Group();
+    backElbow.position.set(0, -0.96, 0);
+    backUpper.add(backElbow);
+    const backFore = makeLimb(0.92, 0.11, 0.08, suitDark);
+    backElbow.add(backFore);
+    const backHand = new THREE.Mesh(new THREE.SphereGeometry(0.1, 10, 10), skinMat);
+    backHand.position.set(0, -0.94, 0);
+    backFore.add(backHand);
+
+    this.surferRig = {
+      pelvis,
+      torsoGroup,
+      headGroup,
+      backHip,
+      backKnee,
+      frontHip,
+      frontKnee,
+      frontShoulder,
+      frontElbow,
+      backShoulder,
+      backElbow
+    };
+
+    this.applyStancePose(0);
+  }
+
+  applyStancePose(t) {
+    if (!this.surferRig) return;
+    const r = this.surferRig;
+    const crouch = this.state.stance === "crouched";
+    const sway = Math.sin(t * 2.2) * 0.035;
+
+    if (crouch) {
+      // Athletic bottom-turn / barrel riding crouch (~4.6 ft tall)
+      r.pelvis.position.y = 2.02 + Math.sin(t * 2.8) * 0.04;
+      r.torsoGroup.rotation.set(0.12, -0.18, -0.22 + sway);
+      r.headGroup.rotation.set(0, 0.18, 0.18);
+
+      r.frontHip.rotation.set(-0.12, 0, -0.78);
+      r.frontKnee.rotation.set(0, 0, 1.18);
+      r.backHip.rotation.set(0.18, 0, 0.62);
+      r.backKnee.rotation.set(0, 0, 0.92);
+
+      r.frontShoulder.rotation.set(-0.32, 0.1, -1.18 + sway);
+      r.frontElbow.rotation.set(0, 0, -0.45);
+      r.backShoulder.rotation.set(0.28, 0, 1.05 - sway);
+      r.backElbow.rotation.set(0, 0, 0.65);
+    } else {
+      // Natural standing trim stance (exact 5'7" = 5.583 ft!)
+      r.pelvis.position.y = 2.82 + Math.sin(t * 1.9) * 0.02;
+      r.torsoGroup.rotation.set(0.04, -0.1, -0.06 + sway * 0.6);
+      r.headGroup.rotation.set(0, 0.12, 0.04);
+
+      r.frontHip.rotation.set(-0.04, 0, -0.26);
+      r.frontKnee.rotation.set(0, 0, 0.34);
+      r.backHip.rotation.set(0.05, 0, 0.24);
+      r.backKnee.rotation.set(0, 0, 0.3);
+
+      r.frontShoulder.rotation.set(-0.18, 0, -0.92 + sway);
+      r.frontElbow.rotation.set(0, 0, -0.35);
+      r.backShoulder.rotation.set(0.16, 0, 0.88 - sway);
+      r.backElbow.rotation.set(0, 0, 0.32);
+    }
+  }
+
+  /**
+   * Builds a crisp vertical foot/meter ruler right beside the surfer & wave face.
+   */
+  buildScaleRuler() {
+    const THREE = this.THREE;
+    this.rulerGroup = new THREE.Group();
+    this.scene.add(this.rulerGroup);
+    this.rebuildRulerLabels();
+  }
+
+  makeSpriteLabel(text, bgColor = "#0B2A30", fgColor = "#FFFFFF") {
+    const THREE = this.THREE;
+    const c = document.createElement("canvas");
+    c.width = 256;
+    c.height = 64;
+    const ctx = c.getContext("2d");
+
+    ctx.fillStyle = bgColor;
+    ctx.beginPath();
+    ctx.roundRect(8, 10, 240, 44, 22);
+    ctx.fill();
+
+    ctx.font = "700 24px 'Futura', 'Avenir Next', sans-serif";
+    ctx.fillStyle = fgColor;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(text, 128, 33);
+
+    const tex = new THREE.CanvasTexture(c);
+    const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
+    const sp = new THREE.Sprite(mat);
+    sp.scale.set(2.8, 0.7, 1);
+    sp.renderOrder = 10;
+    return sp;
+  }
+
+  rebuildRulerLabels() {
+    if (!this.rulerGroup) return;
+    const THREE = this.THREE;
+    while (this.rulerGroup.children.length) {
+      const child = this.rulerGroup.children[0];
+      this.rulerGroup.remove(child);
+    }
+
+    const H = Math.max(1, Math.min(16, this.state.waveHeightFt));
+    const maxFt = Math.max(8, Math.ceil(H + 2));
+    const rx = -4.8;
+    const rz = 2.5;
+
+    // Main vertical pole
+    const pole = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.055, 0.055, maxFt, 10),
+      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.72 })
+    );
+    pole.position.set(rx, maxFt / 2, rz);
+    this.rulerGroup.add(pole);
+
+    // Foot tick lines + sprite labels
+    const tickMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.35 });
+    const step = maxFt > 14 ? 2 : 1;
+    for (let ft = 0; ft <= maxFt; ft += step) {
+      const tick = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.04, 0.04), tickMat);
+      tick.position.set(rx + 0.42, ft, rz);
+      this.rulerGroup.add(tick);
+
+      const lblText = this.state.isMetric ? `${(ft * 0.3048).toFixed(1)} m` : `${ft} ft`;
+      const sp = this.makeSpriteLabel(lblText, "rgba(11,42,48,0.78)", "#FFFFFF");
+      sp.position.set(rx - 1.55, ft, rz);
+      this.rulerGroup.add(sp);
+    }
+
+    // 5'7" Surfer Head Height Reference Line
+    const headY = this.state.stance === "crouched" ? 4.82 : 5.583;
+    const headGeo = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(rx, headY, rz),
+      new THREE.Vector3(5.5, headY, rz)
+    ]);
+    this.headLine = new THREE.Line(headGeo, new THREE.LineDashedMaterial({
+      color: 0xffffff,
+      dashSize: 0.35,
+      gapSize: 0.2
+    }));
+    this.headLine.computeLineDistances();
+    this.rulerGroup.add(this.headLine);
+
+    const headSp = this.makeSpriteLabel(
+      this.state.stance === "crouched" ? "CROUCHED · ~4'10\"" : "YOU · 5'7\" HEAD",
+      "#3B8EA0",
+      "#FFFFFF"
+    );
+    headSp.position.set(4.1, headY + 0.55, rz);
+    this.rulerGroup.add(headSp);
+
+    // Mint Green Live Wave Lip Marker
+    const lipGeo = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(rx, H, rz),
+      new THREE.Vector3(6.2, H, -3.5)
+    ]);
+    this.lipLine = new THREE.Line(lipGeo, new THREE.LineBasicMaterial({ color: 0x76e694 }));
+    this.rulerGroup.add(this.lipLine);
+
+    const lipText = this.state.isMetric
+      ? `LIP · ${(H * 0.3048).toFixed(1)} m`
+      : `WAVE LIP · ${H.toFixed(1)} ft`;
+    const lipSp = this.makeSpriteLabel(lipText, "#0B2A30", "#76E694");
+    lipSp.scale.set(3.2, 0.8, 1);
+    lipSp.position.set(4.8, H + 0.65, -2.5);
+    this.rulerGroup.add(lipSp);
+
+    this.rulerGroup.visible = this.state.showRuler && this.state.viewMode !== "pov";
+  }
+
+  applyPalette() {
+    if (!this.skyMat || !this.scene) return;
+    const { waterTempF, weatherCode } = this.state;
+    const overcast = weatherCode >= 3 && weatherCode <= 49;
+    const stormy = weatherCode >= 50;
+
+    if (stormy) {
+      this.skyMat.uniforms.topColor.value.setHex(0x233b4a);
+      this.skyMat.uniforms.horizonColor.value.setHex(0x637e8d);
+      this.scene.fog.color.setHex(0x637e8d);
+      this.dirLight.intensity = 1.1;
+    } else if (overcast) {
+      this.skyMat.uniforms.topColor.value.setHex(0x628594);
+      this.skyMat.uniforms.horizonColor.value.setHex(0xb8cdd6);
+      this.scene.fog.color.setHex(0xb8cdd6);
+      this.dirLight.intensity = 1.45;
+    } else if (waterTempF >= 72) {
+      this.skyMat.uniforms.topColor.value.setHex(0x1f7596);
+      this.skyMat.uniforms.horizonColor.value.setHex(0x9ce3ee);
+      this.scene.fog.color.setHex(0x9ce3ee);
+      this.dirLight.intensity = 2.25;
+    } else {
+      this.skyMat.uniforms.topColor.value.setHex(0x1c5c7a);
+      this.skyMat.uniforms.horizonColor.value.setHex(0x8ec7d6);
+      this.scene.fog.color.setHex(0x8ec7d6);
+      this.dirLight.intensity = 2.05;
+    }
+  }
+
   updateState(partial) {
+    const prevMode = this.state.viewMode;
+    const prevH = this.state.waveHeightFt;
+    const prevStance = this.state.stance;
+    const prevMetric = this.state.isMetric;
+    const prevRuler = this.state.showRuler;
+
     Object.assign(this.state, partial);
+
+    if (!this.ready) return;
+
+    this.applyPalette();
+
+    if (prevH !== this.state.waveHeightFt || prevStance !== this.state.stance || prevMetric !== this.state.isMetric) {
+      this.rebuildRulerLabels();
+    }
+    if (prevRuler !== this.state.showRuler && this.rulerGroup) {
+      this.rulerGroup.visible = this.state.showRuler && this.state.viewMode !== "pov";
+    }
+    if (prevMode !== this.state.viewMode) {
+      this.applyViewMode(this.state.viewMode, false);
+    }
+  }
+
+  applyViewMode(mode, instant = false) {
+    if (!this.ready) return;
+    this.state.viewMode = mode;
+    const H = Math.max(1, Math.min(16, this.state.waveHeightFt));
+
+    if (this.rulerGroup) {
+      this.rulerGroup.visible = this.state.showRuler && mode !== "pov";
+    }
+
+    if (mode === "side") {
+      this.controls.enabled = true;
+      const dist = Math.max(17, 13.5 + H * 1.1);
+      const midY = Math.max(3.0, H * 0.48 + 1.2);
+      const goalPos = new this.THREE.Vector3(0.4, midY + 0.6, dist);
+      const goalTarget = new this.THREE.Vector3(0.0, midY, -0.5);
+      if (instant) {
+        this.camera.position.copy(goalPos);
+        this.controls.target.copy(goalTarget);
+      } else {
+        this.cameraLerpGoal = { pos: goalPos, target: goalTarget };
+      }
+    } else if (mode === "orbit") {
+      this.controls.enabled = true;
+      const goalPos = new this.THREE.Vector3(14, Math.max(7.5, H + 3.5), 14);
+      const goalTarget = new this.THREE.Vector3(0, H * 0.45, -1.5);
+      if (instant) {
+        this.camera.position.copy(goalPos);
+        this.controls.target.copy(goalTarget);
+      } else {
+        this.cameraLerpGoal = { pos: goalPos, target: goalTarget };
+      }
+    } else if (mode === "pov") {
+      this.controls.enabled = false;
+      this.povDragYaw = 0;
+      this.povDragPitch = 0;
+      this.cameraLerpGoal = null;
+    }
+  }
+
+  /**
+   * Computes authentic 3D wave vertex height & curl offset at (x, z, t).
+   */
+  updateWaveGeometry(t) {
+    const pos = this.waveGeo.attributes.position;
+    const col = this.waveGeo.attributes.color;
+    const H = Math.max(1, Math.min(16, this.state.waveHeightFt));
+    const period = Math.max(5, Math.min(20, this.state.periodS));
+    const isOnshore = this.state.windLabel.includes("Onshore") || this.state.windLabel.includes("Chop");
+    const isGlassy = this.state.windLabel === "Glassy";
+    const isWarm = this.state.waterTempF >= 72;
+
+    // Steepness increases with swell period & wave height
+    const steep = Math.max(0.25, Math.min(1.0, (period - 5) / 11 + H * 0.02));
+    const chopAmp = isGlassy ? 0.04 : isOnshore ? 0.24 : 0.09;
+
+    // Base palette colors (deep trough -> mid face -> sunlit mint lip -> white foam)
+    const cDeep = isWarm ? [0.045, 0.27, 0.34] : [0.04, 0.21, 0.29];
+    const cMid = isWarm ? [0.16, 0.56, 0.63] : [0.13, 0.44, 0.54];
+    const cLip = isWarm ? [0.46, 0.90, 0.58] : [0.36, 0.78, 0.64];
+    const cFoam = [0.95, 0.99, 0.98];
+
+    for (let i = 0; i < pos.count; i++) {
+      const x = this.waveBaseXZ[i * 2];
+      const z = this.waveBaseXZ[i * 2 + 1];
+
+      // Peeling wave line angles slightly backward toward the right shoulder (+X)
+      const crestZ = -3.8 - x * 0.14 + Math.sin(x * 0.08 + t * 0.7) * 0.65;
+      const dist = z - crestZ; // negative = behind wave, positive = front face/trough
+
+      // Asymmetric surf profile: steep concave face in front, gentle slope behind
+      const frontWidth = Math.max(3.8, 5.2 + H * 0.36 - steep * 1.4);
+      const backWidth = Math.max(7.0, 9.5 + H * 0.5);
+      const wFactor = dist >= 0 ? frontWidth : backWidth;
+      const mainProfile = Math.exp(-Math.pow(dist / wFactor, 2));
+
+      // Shoulder taper (wave peaks taller left/center, slopes down gracefully far right)
+      const shoulder = 0.68 + 0.32 * (1 / (1 + Math.exp((x - 10) * 0.16)));
+      const yMain = H * mainProfile * shoulder;
+
+      // Secondary trailing swell bump further out for horizon depth
+      const swell2 = Math.sin((z + t * 3.8) * 0.26 + Math.sin(x * 0.06)) * (0.28 + H * 0.045) * (dist < -5 ? 1 : 0.15);
+
+      // Subtle wind chop ripples across ocean
+      const chop =
+        (Math.sin(x * 0.65 + z * 0.8 + t * 2.6) * 0.55 +
+          Math.cos(x * 1.3 - z * 1.1 + t * 3.4) * 0.45) *
+        chopAmp;
+
+      // Pitching lip forward curl (creates authentic hollow surf face!)
+      let curlZ = 0;
+      if (dist > -1.2 && dist < 3.6 && mainProfile > 0.55) {
+        const lipZone = Math.pow(mainProfile, 2.2);
+        const breakIntensity = Math.max(0.15, Math.min(1.0, 1 - (x + 12) / 30));
+        curlZ = lipZone * (0.7 + H * 0.22) * steep * breakIntensity;
+      }
+
+      const finalY = yMain + swell2 + chop;
+      pos.setXYZ(i, x, finalY, z + curlZ);
+
+      // Rich vertex color blending
+      const hNorm = Math.max(0, Math.min(1, yMain / Math.max(1, H)));
+      let r = cDeep[0] * (1 - hNorm) + cMid[0] * hNorm;
+      let g = cDeep[1] * (1 - hNorm) + cMid[1] * hNorm;
+      let b = cDeep[2] * (1 - hNorm) + cMid[2] * hNorm;
+
+      // Sunlit translucent green crest band near the top lip
+      if (hNorm > 0.58) {
+        const lt = Math.min(1, (hNorm - 0.58) / 0.42);
+        r = r * (1 - lt) + cLip[0] * lt;
+        g = g * (1 - lt) + cLip[1] * lt;
+        b = b * (1 - lt) + cLip[2] * lt;
+      }
+
+      // Churning whitewater crest left-of-center where the wave breaks
+      const breakingX = x < 3.5 ? Math.min(1, Math.max(0, (3.5 - x) / 9)) : 0;
+      const foamNoise = 0.5 + 0.5 * Math.sin(x * 1.9 + z * 1.4 - t * 3.8);
+      const lipFoam = hNorm > 0.80 && dist > -1.4 && dist < 2.2 ? (hNorm - 0.80) * 5.0 * (0.45 + 0.55 * breakingX) : 0;
+      const foamAmt = Math.min(1, Math.max(0, lipFoam * (0.6 + foamNoise * 0.5)));
+
+      r = r * (1 - foamAmt) + cFoam[0] * foamAmt;
+      g = g * (1 - foamAmt) + cFoam[1] * foamAmt;
+      b = b * (1 - foamAmt) + cFoam[2] * foamAmt;
+
+      col.setXYZ(i, r, g, b);
+    }
+
+    pos.needsUpdate = true;
+    col.needsUpdate = true;
+    this.waveGeo.computeVertexNormals();
+  }
+
+  updateFoamParticles(t) {
+    if (!this.foamPoints) return;
+    const H = Math.max(1, Math.min(16, this.state.waveHeightFt));
+    const isOffshore = this.state.windLabel === "Offshore";
+    const pos = this.foamPoints.geometry.attributes.position;
+
+    for (let i = 0; i < this.foamBase.length; i++) {
+      const fb = this.foamBase[i];
+      const crestZ = -3.8 - fb.alongX * 0.14 + Math.sin(fb.alongX * 0.08 + t * 0.7) * 0.65;
+      const shoulder = 0.68 + 0.32 * (1 / (1 + Math.exp((fb.alongX - 10) * 0.16)));
+      const lipY = H * shoulder;
+
+      if (fb.isSpray) {
+        const cycle = (t * fb.speed * 0.55 + fb.phase) % 1;
+        const driftBack = isOffshore ? cycle * (2.5 + this.state.windMph * 0.18) : cycle * 0.9;
+        const arcY = Math.sin(cycle * Math.PI) * (isOffshore ? 1.8 : 0.75) + fb.jitterY * 0.4;
+        pos.setXYZ(
+          i,
+          fb.alongX + Math.sin(t + fb.phase) * 0.25,
+          lipY + arcY - 0.15,
+          crestZ - driftBack + fb.jitterZ * 0.5
+        );
+      } else {
+        const tumble = (t * fb.speed + fb.phase) % 1;
+        pos.setXYZ(
+          i,
+          fb.alongX,
+          Math.max(0.15, lipY * (1 - tumble * 0.55) + 0.15),
+          crestZ + fb.jitterZ * 0.9 + tumble * 3.8
+        );
+      }
+    }
+    pos.needsUpdate = true;
   }
 
   resize() {
-    const dpr = window.devicePixelRatio || 1;
-    const rect = this.canvas.getBoundingClientRect();
-    if (!rect.width || !rect.height) return;
-    this.canvas.width = Math.round(rect.width * dpr);
-    this.canvas.height = Math.round(rect.height * dpr);
-    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if (!this.ready || !this.renderer || !this.camera) return;
+    const width = Math.max(1, this.container.clientWidth || window.innerWidth);
+    const height = Math.max(1, this.container.clientHeight || window.innerHeight);
+    this.camera.aspect = width / height;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(width, height);
   }
 
   start() {
-    this.resize();
     if (this.rafId) return;
+    this.resize();
     const loop = (now) => {
-      this.draw((now - this.startTime) / 1000);
       this.rafId = requestAnimationFrame(loop);
+      if (!this.ready) return;
+      const t = (now - this.startTime) / 1000;
+
+      this.updateWaveGeometry(t);
+      this.updateFoamParticles(t);
+      this.applyStancePose(t);
+
+      // Gentle board pitch & bob on the trough/pocket
+      if (this.boardGroup) {
+        const bob = Math.sin(t * 2.1) * 0.14;
+        this.boardGroup.position.set(1.15, 0.22 + bob, 2.5);
+        this.boardGroup.rotation.set(
+          0.06 + Math.sin(t * 1.4) * 0.035,
+          -0.08,
+          Math.cos(t * 1.7) * 0.03
+        );
+      }
+
+      if (this.state.viewMode === "pov") {
+        // Mount camera right at the 5'7" surfer's eye height above the board!
+        const eyeY = this.state.stance === "crouched" ? 4.42 : 5.22;
+        const bx = this.boardGroup.position.x;
+        const by = this.boardGroup.position.y;
+        const bz = this.boardGroup.position.z;
+
+        this.camera.position.set(bx - 0.15, by + eyeY, bz + 0.15);
+        const lookDist = 14;
+        // Look straight along the peeling green wave face + board nose (+X / slightly -Z)
+        const baseYaw = -0.34 + this.povDragYaw;
+        const pitch = -0.05 + this.povDragPitch;
+        const tx = this.camera.position.x + Math.cos(baseYaw) * lookDist;
+        const ty = this.camera.position.y + Math.sin(pitch) * lookDist;
+        const tz = this.camera.position.z + Math.sin(baseYaw) * lookDist;
+        this.camera.lookAt(tx, ty, tz);
+      } else {
+        if (this.cameraLerpGoal) {
+          this.camera.position.lerp(this.cameraLerpGoal.pos, 0.08);
+          this.controls.target.lerp(this.cameraLerpGoal.target, 0.08);
+          if (this.camera.position.distanceTo(this.cameraLerpGoal.pos) < 0.08) {
+            this.cameraLerpGoal = null;
+          }
+        }
+        this.controls.update();
+      }
+
+      this.renderer.render(this.scene, this.camera);
     };
     this.rafId = requestAnimationFrame(loop);
   }
@@ -66,605 +1004,7 @@ export class WavePovRenderer {
   destroy() {
     this.stop();
     window.removeEventListener("resize", this.onResize);
-  }
-
-  getPalette() {
-    const { waterTempF, weatherCode } = this.state;
-    const overcast = weatherCode >= 3 && weatherCode <= 49;
-    const stormy = weatherCode >= 50;
-
-    if (stormy) {
-      return {
-        skyTop: "#243b4a",
-        skyBot: "#5c7684",
-        sunColor: "rgba(255,255,255,0.22)",
-        oceanFar: "#1e4454",
-        waveDeep: "#143742",
-        waveMid: "#235f6d",
-        waveLip: "#5aa5a9",
-        foam: "#eaf4f5"
-      };
-    }
-
-    if (overcast) {
-      return {
-        skyTop: "#6d8c9a",
-        skyBot: "#b7ccd4",
-        sunColor: "rgba(255,255,255,0.45)",
-        oceanFar: "#275f70",
-        waveDeep: "#1a4d5c",
-        waveMid: "#2d7b89",
-        waveLip: "#72cbb8",
-        foam: "#f3f9fa"
-      };
-    }
-
-    // Warm tropical water (Florida / Hawaii) vs cooler Pacific / Atlantic
-    if (waterTempF >= 72) {
-      return {
-        skyTop: "#247999",
-        skyBot: "#9be0ec",
-        sunColor: "rgba(255,248,214,0.92)",
-        oceanFar: "#1c6f85",
-        waveDeep: "#0e4d5f",
-        waveMid: "#1e8b98",
-        waveLip: "#76e694",
-        foam: "#f7fffb"
-      };
-    }
-
-    return {
-      skyTop: "#1f5f7d",
-      skyBot: "#8ec6d6",
-      sunColor: "rgba(255,245,212,0.88)",
-      oceanFar: "#1a566b",
-      waveDeep: "#0e3b4a",
-      waveMid: "#266e80",
-      waveLip: "#68c9a8",
-      foam: "#f1fbfb"
-    };
-  }
-
-  fmtHt(ft) {
-    if (this.state.isMetric) return `${(ft * 0.3048).toFixed(1)} m`;
-    return `${ft.toFixed(1)} ft`;
-  }
-
-  draw(t) {
-    const rect = this.canvas.getBoundingClientRect();
-    const w = rect.width;
-    const h = rect.height;
-    if (!w || !h) return;
-
-    const ctx = this.ctx;
-    ctx.clearRect(0, 0, w, h);
-
-    if (this.state.viewMode === "side") {
-      this.drawSideProfile(ctx, w, h, t);
-    } else {
-      this.drawFirstPersonPOV(ctx, w, h, t);
-    }
-  }
-
-  /**
-   * FIRST-PERSON VIEW: Standing on your surfboard at 5'7" looking at the wave.
-   */
-  drawFirstPersonPOV(ctx, w, h, t) {
-    const pal = this.getPalette();
-    const H = Math.max(1, Math.min(16, this.state.waveHeightFt));
-    const eyeFt = this.state.stance === "crouched" ? 4.45 : 5.25; // 5'7" total -> ~5'3" eyes standing, ~4'5" crouched
-    const headTopFt = this.state.stance === "crouched" ? 4.85 : 5.58;
-    const period = Math.max(5, Math.min(20, this.state.periodS));
-    const windLabel = this.state.windLabel;
-    const isGlassy = windLabel === "Glassy";
-    const isOffshore = windLabel === "Offshore";
-    const isOnshore = windLabel.includes("Onshore") || windLabel.includes("Chop");
-
-    // Subtle surfer balance sway
-    const swayX = Math.sin(t * 1.15) * 8;
-    const bobY = Math.sin(t * 2.1) * 4.5 + Math.cos(t * 1.3) * 2;
-    const tiltRad = Math.sin(t * 0.9) * 0.012;
-
-    // Camera vertical mapping: horizon sits at eyeFt height
-    // At big wave heights, we smoothly zoom back slightly so even 14ft waves fit with sky above
-    const pxPerFt = Math.max(24, Math.min(h * 0.088, (h * 0.56) / Math.max(6.2, H * 0.85)));
-    const horizonY = h * 0.52 + bobY;
-
-    ctx.save();
-    ctx.translate(w / 2, h / 2);
-    ctx.rotate(tiltRad);
-    ctx.translate(-w / 2, -h / 2);
-
-    // 1. SKY
-    const skyGrad = ctx.createLinearGradient(0, 0, 0, horizonY + 80);
-    skyGrad.addColorStop(0, pal.skyTop);
-    skyGrad.addColorStop(1, pal.skyBot);
-    ctx.fillStyle = skyGrad;
-    ctx.fillRect(-40, -40, w + 80, horizonY + 140);
-
-    // Sun & soft halo
-    const sunX = w * 0.72 + swayX * 0.25;
-    const sunY = Math.min(horizonY - 40, h * 0.22);
-    const halo = ctx.createRadialGradient(sunX, sunY, 8, sunX, sunY, h * 0.34);
-    halo.addColorStop(0, pal.sunColor);
-    halo.addColorStop(0.18, "rgba(255,248,214,0.35)");
-    halo.addColorStop(1, "rgba(255,248,214,0)");
-    ctx.fillStyle = halo;
-    ctx.fillRect(0, 0, w, horizonY + 60);
-
-    // Distant soft clouds
-    ctx.fillStyle = "rgba(255,255,255,0.28)";
-    for (let i = 0; i < 4; i++) {
-      const cx = ((i * w * 0.31 + t * (4 + i * 1.4)) % (w + 260)) - 130;
-      const cy = h * (0.12 + (i % 2) * 0.08);
-      ctx.beginPath();
-      ctx.ellipse(cx, cy, 85 + i * 18, 16 + (i % 2) * 6, 0, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // 2. DISTANT OPEN OCEAN BEHIND THE WAVE
-    const farOceanGrad = ctx.createLinearGradient(0, horizonY, 0, h);
-    farOceanGrad.addColorStop(0, pal.oceanFar);
-    farOceanGrad.addColorStop(1, pal.waveDeep);
-    ctx.fillStyle = farOceanGrad;
-    ctx.fillRect(-40, horizonY, w + 80, h - horizonY + 60);
-
-    // 3. APPROACHING / PITCHING WAVE FACE (Scaled strictly relative to eyeFt!)
-    const crestOffsetPx = (H - eyeFt) * pxPerFt;
-    const rawCrestY = horizonY - crestOffsetPx;
-    const crestY = Math.max(h * 0.055, Math.min(h * 0.80, rawCrestY));
-    const troughY = Math.min(h * 0.94, horizonY + eyeFt * pxPerFt * 0.56);
-
-    // Steepness based on swell period & wave height
-    const steepness = Math.max(0.25, Math.min(1, (period - 5) / 11 + H * 0.025));
-    const barrelFactor = H >= 5.5 ? Math.min(1, (H - 4.5) / 6.5) * steepness : 0;
-
-    // Back wave silhouette + shoulder peeling diagonally down the line
-    ctx.beginPath();
-    ctx.moveTo(-60, h + 60);
-    ctx.lineTo(-60, crestY + h * 0.14);
-    for (let x = -60; x <= w + 60; x += 20) {
-      const nx = x / w;
-      // Right-hander peeling view: high pitching peak on left/center sloping down toward shoulder on right
-      const shoulderDrop = Math.pow(Math.max(0, (nx - 0.12) / 0.92), 1.45) * (crestOffsetPx + eyeFt * pxPerFt * 0.55) * 0.62;
-      const organicRipple = Math.sin(nx * 9 + t * 2.1) * (isOnshore ? 7 : 3) + Math.cos(nx * 18 - t * 3.1) * (isOnshore ? 4 : 1.2);
-      const y = crestY + shoulderDrop + organicRipple;
-      ctx.lineTo(x, Math.min(horizonY + 38, y));
-    }
-    ctx.lineTo(w + 60, h + 60);
-    ctx.closePath();
-
-    const wallGrad = ctx.createLinearGradient(0, crestY, 0, troughY);
-    wallGrad.addColorStop(0, pal.waveLip);
-    wallGrad.addColorStop(0.28, pal.waveMid);
-    wallGrad.addColorStop(0.75, pal.waveDeep);
-    wallGrad.addColorStop(1, "#082933");
-    ctx.fillStyle = wallGrad;
-    ctx.fill();
-
-    // Translucent sunlit lip glow right under the crest
-    const lipGlow = ctx.createLinearGradient(0, crestY, 0, crestY + Math.max(40, (troughY - crestY) * 0.34));
-    lipGlow.addColorStop(0, "rgba(118, 230, 148, 0.58)");
-    lipGlow.addColorStop(0.5, "rgba(59, 142, 160, 0.18)");
-    lipGlow.addColorStop(1, "rgba(14, 77, 95, 0)");
-    ctx.save();
-    ctx.beginPath();
-    ctx.moveTo(-60, crestY + h * 0.14);
-    for (let x = -60; x <= w + 60; x += 20) {
-      const nx = x / w;
-      const shoulderDrop = Math.pow(Math.max(0, (nx - 0.12) / 0.92), 1.45) * (crestOffsetPx + eyeFt * pxPerFt * 0.55) * 0.62;
-      const organicRipple = Math.sin(nx * 9 + t * 2.1) * (isOnshore ? 7 : 3);
-      ctx.lineTo(x, Math.min(horizonY + 38, crestY + shoulderDrop + organicRipple));
-    }
-    ctx.lineTo(w + 60, crestY + (troughY - crestY) * 0.55);
-    ctx.lineTo(-60, crestY + (troughY - crestY) * 0.55);
-    ctx.closePath();
-    ctx.fillStyle = lipGlow;
-    ctx.fill();
-    ctx.restore();
-
-    // Glossy face lines rushing past (speed streaks along wave face)
-    const numStreaks = isGlassy ? 12 : isOnshore ? 22 : 16;
-    ctx.save();
-    for (let i = 0; i < numStreaks; i++) {
-      const frac = i / numStreaks;
-      const sy = crestY + 18 + frac * (h - crestY - 10);
-      const drift = ((t * (120 + i * 16)) % (w + 180)) - 90;
-      ctx.strokeStyle = isGlassy
-        ? `rgba(255,255,255,${0.12 + (1 - frac) * 0.14})`
-        : isOnshore
-          ? `rgba(235,248,250,${0.18 + (1 - frac) * 0.16})`
-          : `rgba(255,255,255,${0.09 + (1 - frac) * 0.12})`;
-      ctx.lineWidth = isOnshore ? 2.4 : 1.4;
-      ctx.beginPath();
-      ctx.moveTo(drift, sy);
-      ctx.quadraticCurveTo(drift + 55, sy + Math.sin(t * 2 + i) * 5, drift + 125 + frac * 65, sy - 6);
-      ctx.stroke();
-    }
-    ctx.restore();
-
-    // Hollow overhead curling arch when wave is overhead+ and long-period
-    if (barrelFactor > 0.08) {
-      ctx.save();
-      const lipReachX = w * (0.28 + barrelFactor * 0.24);
-      const archGrad = ctx.createLinearGradient(0, 0, lipReachX, h * 0.35);
-      archGrad.addColorStop(0, pal.waveDeep);
-      archGrad.addColorStop(0.65, pal.waveMid);
-      archGrad.addColorStop(1, pal.waveLip);
-      ctx.fillStyle = archGrad;
-      ctx.globalAlpha = Math.min(0.92, barrelFactor * 0.95);
-      ctx.beginPath();
-      ctx.moveTo(-40, crestY + h * 0.15);
-      ctx.quadraticCurveTo(w * 0.04, -30 + crestY * 0.4, lipReachX, crestY + 26 + barrelFactor * 22);
-      ctx.quadraticCurveTo(w * 0.16, crestY + 55, -40, crestY + h * 0.45);
-      ctx.closePath();
-      ctx.fill();
-      ctx.restore();
-    }
-
-    // 4. WHITEWATER CREST, PITCHING LIP & OFFSHORE SPRAY
-    ctx.save();
-    for (let x = -40; x <= w * 0.68; x += 12) {
-      const nx = Math.max(0, x / w);
-      const shoulderDrop = Math.pow(Math.max(0, (nx - 0.12) / 0.92), 1.45) * (crestOffsetPx + eyeFt * pxPerFt * 0.55) * 0.62;
-      const ly = Math.min(horizonY + 34, crestY + shoulderDrop + Math.sin(nx * 14 + t * 2.5) * 3);
-      const intensity = Math.max(0, 1 - nx / 0.68);
-
-      // Foamy lip edge
-      const rad = (isOnshore ? 11 : 7) * intensity + 3;
-      ctx.fillStyle = `rgba(247, 255, 251, ${0.42 + intensity * 0.48})`;
-      ctx.beginPath();
-      ctx.arc(x, ly + 2, rad + Math.sin(t * 7 + x * 0.08) * 2, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Crisp offshore spray plumes feathering back into the wind
-      if (isOffshore && intensity > 0.2 && x % 24 === 0) {
-        const sprayLen = (18 + Math.min(34, this.state.windMph * 2.1)) * intensity;
-        const grad = ctx.createLinearGradient(x, ly, x - sprayLen * 0.65, ly - sprayLen);
-        grad.addColorStop(0, "rgba(255,255,255,0.68)");
-        grad.addColorStop(1, "rgba(255,255,255,0)");
-        ctx.strokeStyle = grad;
-        ctx.lineWidth = 4 * intensity;
-        ctx.beginPath();
-        ctx.moveTo(x, ly);
-        ctx.lineTo(x - sprayLen * 0.55 + Math.sin(t * 5 + x) * 4, ly - sprayLen);
-        ctx.stroke();
-      }
-    }
-    ctx.restore();
-
-    // Boiling whitewash trailing behind/left
-    ctx.save();
-    for (let i = 0; i < 20; i++) {
-      const fx = (i / 20) * w * 0.42 - 15 + Math.sin(t * 4 + i * 2) * 8;
-      const fy = crestY + (i % 5) * 18 + (troughY - crestY) * 0.52;
-      const r = 16 + (i % 4) * 10;
-      ctx.fillStyle = `rgba(245, 255, 252, ${0.22 + (1 - i / 20) * 0.35})`;
-      ctx.beginPath();
-      ctx.ellipse(fx, Math.min(h - 20, fy), r * 1.9, r * 0.58, 0.12, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.restore();
-
-    // 5. SUBTLE 5'7" EYE-LEVEL & WAVE LIP REFERENCE GUIDES
-    ctx.save();
-    // Horizon = Eye level line
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.62)";
-    ctx.lineWidth = 1.25;
-    ctx.setLineDash([6, 6]);
-    ctx.beginPath();
-    ctx.moveTo(28, horizonY);
-    ctx.lineTo(w - 28, horizonY);
-    ctx.stroke();
-    ctx.setLineDash([]);
-
-    // Label: Eye Level
-    ctx.font = "700 12px 'Futura', 'Avenir Next', sans-serif";
-    ctx.textAlign = "right";
-    ctx.fillStyle = "rgba(11,42,48,0.68)";
-    const eyeLbl = this.state.stance === "crouched"
-      ? `YOUR EYE LINE · ${this.fmtHt(eyeFt)} (crouched)`
-      : `YOUR EYE LINE · ${this.fmtHt(eyeFt)} (5'7" standing)`;
-    const eyeLblW = ctx.measureText(eyeLbl).width + 18;
-    ctx.fillRect(w - 28 - eyeLblW, horizonY - 26, eyeLblW, 20);
-    ctx.fillStyle = "#ffffff";
-    ctx.fillText(eyeLbl, w - 37, horizonY - 12);
-
-    // Marker line at the Wave Lip / Face peak
-    const peakCrestY = Math.max(h * 0.055, Math.min(h * 0.80, rawCrestY));
-    ctx.strokeStyle = "#76E694";
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(28, peakCrestY);
-    ctx.lineTo(148, peakCrestY);
-    ctx.stroke();
-
-    const relLabel = H > headTopFt + 1.5
-      ? "OVERHEAD+"
-      : H >= headTopFt - 0.5
-        ? "HEAD HIGH"
-        : H >= 3.8
-          ? "CHEST–SHOULDER"
-          : H >= 2.6
-            ? "WAIST–CHEST"
-            : "KNEE–THIGH";
-
-    ctx.textAlign = "left";
-    const crestTag = `WAVE FACE ${this.fmtHt(H)} · ${relLabel}`;
-    const crestTagW = ctx.measureText(crestTag).width + 18;
-    const tagY = peakCrestY < 56 ? peakCrestY + 8 : peakCrestY - 28;
-    ctx.fillStyle = "#0B2A30";
-    ctx.fillRect(28, tagY, crestTagW, 22);
-    ctx.fillStyle = "#76E694";
-    ctx.fillText(crestTag, 37, tagY + 15);
-    ctx.restore();
-
-    // 6. FOREGROUND SURFBOARD NOSE (YOU ARE STANDING RIGHT HERE!)
-    this.drawSurfboardForeground(ctx, w, h, swayX, bobY, t);
-
-    ctx.restore();
-  }
-
-  drawSurfboardForeground(ctx, w, h, swayX, bobY, t) {
-    const cx = w * 0.5 + swayX * 0.85;
-    const baseY = h + 28 + bobY * 0.65;
-    const noseX = cx + w * 0.055 + Math.sin(t * 1.4) * 6;
-    const noseY = h * 0.72 + bobY * 0.45;
-    const boardHalfW = Math.min(185, w * 0.165);
-
-    ctx.save();
-    // Water wake spray splitting cleanly around the rails
-    ctx.fillStyle = "rgba(255,255,255,0.45)";
-    ctx.beginPath();
-    ctx.ellipse(noseX - boardHalfW * 0.58, h * 0.89 + bobY, 58, 13, -0.32, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.beginPath();
-    ctx.ellipse(noseX + boardHalfW * 0.54, h * 0.88 + bobY, 52, 11, 0.28, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Subtle cast shadow into the water
-    ctx.fillStyle = "rgba(5, 24, 32, 0.42)";
-    ctx.beginPath();
-    ctx.moveTo(cx - boardHalfW - 14, baseY);
-    ctx.quadraticCurveTo(noseX - boardHalfW * 0.42, h * 0.78 + bobY * 0.4, noseX + 6, noseY + 8);
-    ctx.quadraticCurveTo(noseX + boardHalfW * 0.52, h * 0.78 + bobY * 0.4, cx + boardHalfW + 18, baseY);
-    ctx.closePath();
-    ctx.fill();
-
-    // Surfboard deck body
-    const deckGrad = ctx.createLinearGradient(cx - boardHalfW, noseY, cx + boardHalfW, baseY);
-    deckGrad.addColorStop(0, "#fdfefe");
-    deckGrad.addColorStop(0.5, "#eef7f8");
-    deckGrad.addColorStop(1, "#c8dce0");
-
-    ctx.beginPath();
-    ctx.moveTo(cx - boardHalfW, baseY);
-    ctx.quadraticCurveTo(noseX - boardHalfW * 0.44, h * 0.78 + bobY * 0.4, noseX, noseY);
-    ctx.quadraticCurveTo(noseX + boardHalfW * 0.44, h * 0.78 + bobY * 0.4, cx + boardHalfW, baseY);
-    ctx.closePath();
-    ctx.fillStyle = deckGrad;
-    ctx.fill();
-
-    // Mint green nose paint stripe (matches app brand palette!)
-    ctx.save();
-    ctx.clip();
-    ctx.fillStyle = "#76E694";
-    ctx.beginPath();
-    ctx.moveTo(cx - boardHalfW * 0.7, noseY + 72);
-    ctx.quadraticCurveTo(noseX, noseY + 54, cx + boardHalfW * 0.7, noseY + 72);
-    ctx.lineTo(cx + boardHalfW * 0.9, noseY - 12);
-    ctx.lineTo(cx - boardHalfW * 0.9, noseY - 12);
-    ctx.closePath();
-    ctx.fill();
-
-    // Classic center wooden stringer
-    ctx.strokeStyle = "rgba(59, 142, 160, 0.72)";
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.moveTo(noseX, noseY);
-    ctx.lineTo(cx, baseY);
-    ctx.stroke();
-
-    // Wax bumps texture hint
-    ctx.fillStyle = "rgba(255,255,255,0.6)";
-    for (let i = 0; i < 24; i++) {
-      const fx = cx + Math.sin(i * 19.3) * boardHalfW * 0.52;
-      const fy = h * 0.85 + Math.cos(i * 11.7) * 32 + bobY * 0.4;
-      ctx.beginPath();
-      ctx.arc(fx, fy, 1.8 + (i % 2), 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.restore();
-
-    // Clean rail outline
-    ctx.strokeStyle = "rgba(11, 42, 48, 0.32)";
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(cx - boardHalfW, baseY);
-    ctx.quadraticCurveTo(noseX - boardHalfW * 0.44, h * 0.78 + bobY * 0.4, noseX, noseY);
-    ctx.quadraticCurveTo(noseX + boardHalfW * 0.44, h * 0.78 + bobY * 0.4, cx + boardHalfW, baseY);
-    ctx.stroke();
-
-    // Subtle feet position markers (front foot silhouette near bottom)
-    ctx.fillStyle = "rgba(11, 42, 48, 0.14)";
-    ctx.beginPath();
-    ctx.ellipse(cx - 24, h * 0.955 + bobY * 0.5, 19, 44, -0.35, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.restore();
-  }
-
-  /**
-   * SIDE PROFILE VIEW: Accurate 5'7" surfer standing next to the wave face & ruler.
-   */
-  drawSideProfile(ctx, w, h, t) {
-    const pal = this.getPalette();
-    const H = Math.max(1, Math.min(16, this.state.waveHeightFt));
-    const surferFt = 5.583; // 5'7" exact
-    const eyeFt = this.state.stance === "crouched" ? 4.45 : 5.25;
-    const drawSurferFt = this.state.stance === "crouched" ? 4.8 : surferFt;
-
-    // Sky background
-    const skyGrad = ctx.createLinearGradient(0, 0, 0, h * 0.78);
-    skyGrad.addColorStop(0, pal.skyTop);
-    skyGrad.addColorStop(1, pal.skyBot);
-    ctx.fillStyle = skyGrad;
-    ctx.fillRect(0, 0, w, h);
-
-    // Scale everything comfortably with room above wave lip
-    const maxScaleFt = Math.max(8, H + 2.5);
-    const groundY = h * 0.84;
-    const topMargin = h * 0.14;
-    const pxPerFt = (groundY - topMargin) / maxScaleFt;
-
-    // Water trough floor
-    ctx.fillStyle = "#0e4d5f";
-    ctx.fillRect(0, groundY, w, h - groundY);
-
-    // Accurate Height Ruler on left side
-    const rulerX = Math.max(66, w * 0.09);
-    ctx.save();
-    ctx.strokeStyle = "rgba(255,255,255,0.22)";
-    ctx.lineWidth = 1;
-    ctx.font = "600 11px 'Futura', 'Avenir Next', sans-serif";
-    ctx.textAlign = "right";
-    ctx.fillStyle = "rgba(255,255,255,0.88)";
-
-    const step = maxScaleFt > 14 ? 2 : 1;
-    for (let ft = 0; ft <= Math.ceil(maxScaleFt); ft += step) {
-      const y = groundY - ft * pxPerFt;
-      if (y < topMargin - 16) continue;
-      ctx.beginPath();
-      ctx.moveTo(rulerX, y);
-      ctx.lineTo(w - 40, y);
-      ctx.stroke();
-      const lbl = this.state.isMetric ? `${(ft * 0.3048).toFixed(1)}m` : `${ft} ft`;
-      ctx.fillText(lbl, rulerX - 10, y + 4);
-    }
-    ctx.restore();
-
-    // Rolling Cross-Section Wave Face
-    const wavePeakX = w * 0.62;
-    const waveLipY = groundY - H * pxPerFt;
-    const lipCurl = Math.min(85, H * 6.5 * ((this.state.periodS - 4) / 10));
-    const sway = Math.sin(t * 2.1) * 4;
-
-    ctx.save();
-    ctx.beginPath();
-    ctx.moveTo(w * 0.18, groundY);
-    ctx.quadraticCurveTo(w * 0.44, groundY, wavePeakX - lipCurl * 0.45, waveLipY + 8 + sway);
-    ctx.quadraticCurveTo(wavePeakX - lipCurl, waveLipY + 26 + sway, wavePeakX - lipCurl * 0.35, waveLipY + 52 + sway);
-    ctx.quadraticCurveTo(wavePeakX - lipCurl * 0.1, waveLipY + 12 + sway, wavePeakX + w * 0.06, waveLipY + sway);
-    ctx.lineTo(w + 20, groundY - H * pxPerFt * 0.48 + sway);
-    ctx.lineTo(w + 20, h);
-    ctx.lineTo(0, h);
-    ctx.closePath();
-
-    const wGrad = ctx.createLinearGradient(0, waveLipY, 0, h);
-    wGrad.addColorStop(0, pal.waveLip);
-    wGrad.addColorStop(0.28, pal.waveMid);
-    wGrad.addColorStop(0.8, pal.waveDeep);
-    wGrad.addColorStop(1, "#082933");
-    ctx.fillStyle = wGrad;
-    ctx.fill();
-
-    // Whitewater crest accent
-    ctx.fillStyle = "#f7fffb";
-    ctx.beginPath();
-    ctx.arc(wavePeakX - lipCurl * 0.55, waveLipY + 22 + sway, Math.min(20, 7 + H * 0.8), 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-
-    // 5'7" Surfer Silhouette Standing on Surfboard right in the trough/face transition
-    const sx = w * 0.36;
-    const boardY = groundY - 4 + Math.sin(t * 2.1) * 2;
-    const totalPx = drawSurferFt * pxPerFt;
-    const headR = totalPx * 0.075;
-
-    ctx.save();
-    // Surfboard
-    ctx.fillStyle = "#ffffff";
-    ctx.beginPath();
-    ctx.ellipse(sx, boardY, Math.max(38, pxPerFt * 1.9), 5.5, -0.04, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = "#76E694";
-    ctx.fillRect(sx - Math.max(20, pxPerFt * 0.9), boardY - 3, Math.max(40, pxPerFt * 1.8), 2.5);
-
-    // Surfer silhouette
-    ctx.strokeStyle = "#0B2A30";
-    ctx.fillStyle = "#0B2A30";
-    ctx.lineWidth = Math.max(5, totalPx * 0.068);
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-
-    const hipY = boardY - totalPx * 0.44;
-    const shoulderY = boardY - totalPx * 0.78;
-    const headY = boardY - totalPx + headR;
-
-    // Legs
-    ctx.beginPath();
-    ctx.moveTo(sx - 12, boardY - 2);
-    ctx.lineTo(sx - (this.state.stance === "crouched" ? 18 : 6), (boardY + hipY) / 2);
-    ctx.lineTo(sx, hipY);
-    ctx.lineTo(sx + (this.state.stance === "crouched" ? 18 : 8), (boardY + hipY) / 2);
-    ctx.lineTo(sx + 14, boardY - 2);
-    ctx.stroke();
-
-    // Torso
-    ctx.beginPath();
-    ctx.moveTo(sx, hipY);
-    ctx.lineTo(sx + 2, shoulderY);
-    ctx.stroke();
-
-    // Arms balanced
-    ctx.lineWidth = Math.max(3.5, totalPx * 0.045);
-    ctx.beginPath();
-    ctx.moveTo(sx - 24, shoulderY + 14);
-    ctx.lineTo(sx + 2, shoulderY + 2);
-    ctx.lineTo(sx + 28, shoulderY - 8);
-    ctx.stroke();
-
-    // Head
-    ctx.beginPath();
-    ctx.arc(sx + 3, headY, headR, 0, Math.PI * 2);
-    ctx.fill();
-
-    // 5'7" Reference callout line
-    const headTopY = boardY - totalPx;
-    ctx.setLineDash([5, 5]);
-    ctx.strokeStyle = "#ffffff";
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.moveTo(sx - 42, headTopY);
-    ctx.lineTo(wavePeakX + 20, headTopY);
-    ctx.stroke();
-
-    // Eye line
-    const eyeY = boardY - eyeFt * pxPerFt;
-    ctx.strokeStyle = "rgba(255,255,255,0.5)";
-    ctx.beginPath();
-    ctx.moveTo(sx - 42, eyeY);
-    ctx.lineTo(sx + 65, eyeY);
-    ctx.stroke();
-    ctx.setLineDash([]);
-
-    // Crisp labels
-    ctx.font = "700 12px 'Futura', 'Avenir Next', sans-serif";
-    ctx.textAlign = "left";
-    const sLbl = this.state.stance === "crouched"
-      ? `CROUCHED RIDING · ${this.fmtHt(drawSurferFt)} (5'7" surfer)`
-      : `YOU · 5'7" (1.70 m)`;
-    ctx.fillStyle = "#0B2A30";
-    ctx.fillRect(sx - 42, headTopY - 26, ctx.measureText(sLbl).width + 16, 20);
-    ctx.fillStyle = "#ffffff";
-    ctx.fillText(sLbl, sx - 34, headTopY - 12);
-
-    // Wave Height Callout at lip
-    const wLbl = `WAVE FACE · ${this.fmtHt(H)}`;
-    ctx.fillStyle = "#0B2A30";
-    ctx.fillRect(wavePeakX - 10, waveLipY - 32 + sway, ctx.measureText(wLbl).width + 16, 22);
-    ctx.fillStyle = "#76E694";
-    ctx.fillText(wLbl, wavePeakX - 2, waveLipY - 17 + sway);
-    ctx.restore();
+    if (this.controls) this.controls.dispose();
+    if (this.renderer) this.renderer.dispose();
   }
 }
