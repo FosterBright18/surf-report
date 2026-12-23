@@ -3,7 +3,7 @@ import { MarineApiClient } from "./marineApiClient.js";
 import { SurfAnalyticsEngine } from "./surfAnalyticsEngine.js";
 import { ChartRenderer } from "./chartRenderer.js";
 import { SurfCamsData } from "./surfCamsData.js";
-import { WavePovRenderer } from "./wavePovRenderer.js?v=starry2";
+import { WavePovRenderer } from "./wavePovRenderer.js?v=starry3";
 
 /**
  * Orchestrates spot selection, unit toggling, instant 0ms chart rendering,
