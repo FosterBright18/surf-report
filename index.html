@@ -3,16 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Swell — Surf Report, Live Cams &amp; 3D 5'7" Wave View</title>
+  <title>Swell — Surf Report, Live Cams &amp; 5'7" Wave View</title>
   <link rel="stylesheet" href="./styles.css" />
-  <script type="importmap">
-    {
-      "imports": {
-        "three": "https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js",
-        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/"
-      }
-    }
-  </script>
 </head>
 <body>
 
@@ -339,26 +331,20 @@
   </section>
 
   <!-- =======================================================================
-       FULLSCREEN 3D 5'7" SURFER WAVE VISUALIZER (THREE.JS)
+       FULLSCREEN STARRY NIGHT 2D 5'7" SURFER WAVE VISUALIZER
        ======================================================================= -->
   <div class="pov-overlay" id="wavePovOverlay" aria-hidden="true">
-    <div id="wavePovContainer" class="pov-canvas-host"></div>
-
-    <div class="pov-loading" id="povLoading">
-      <div class="pov-loading-spinner"></div>
-      <span id="povLoadingText">Loading 3D Ocean Engine...</span>
-    </div>
+    <canvas id="wavePovCanvas" class="pov-canvas-2d"></canvas>
 
     <div class="pov-hud-top">
       <div class="pov-title-block">
-        <span class="pov-eyebrow">3D WAVE SCALE · 5'7" SURFER (1.70 M)</span>
+        <span class="pov-eyebrow">STARRY NIGHT WAVE STUDY · 5'7" SURFER (1.70 M)</span>
         <h2 id="povSpotHeading">Melbourne Shores · 3–4 ft</h2>
       </div>
 
       <div class="pov-actions">
         <button class="pov-btn active" data-pov-mode="side" id="btnModeSide">5'7" Side Scale</button>
         <button class="pov-btn" data-pov-mode="pov" id="btnModePov">On Your Board</button>
-        <button class="pov-btn" data-pov-mode="orbit" id="btnModeOrbit">Free 3D Orbit</button>
         <button class="pov-btn" id="btnToggleStance">Standing (5'7")</button>
         <button class="pov-btn active" id="btnToggleRuler">Ruler On</button>
         <button class="pov-btn" id="btnPovFullscreen" title="Browser Fullscreen">⛶ Fullscreen</button>
@@ -377,7 +363,7 @@
       </div>
 
       <div class="pov-stats-block">
-        <div class="pov-hint" id="povCameraHint">Drag to orbit · Scroll to zoom</div>
+        <div class="pov-hint" id="povCameraHint">Hand-painted impasto scale · Live conditions</div>
         <div class="pov-stats" id="povLiveMeta">12s Period · 8 mph Offshore · 74°F Water</div>
       </div>
     </div>

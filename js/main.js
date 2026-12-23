@@ -26,7 +26,7 @@ export class AppController {
     this.lastAnalysis = null;
     this.lastSlot = null;
     this.povOverrideFt = null;
-    this.povRenderer = new WavePovRenderer(document.getElementById("wavePovContainer"));
+    this.povRenderer = new WavePovRenderer(document.getElementById("wavePovCanvas"));
 
     this.bindEvents();
     this.renderSpotList();
@@ -122,26 +122,15 @@ export class AppController {
       this.renderSurfCams();
     });
 
-    // Fullscreen 3D 5'7" Surfer Wave Visualizer (Three.js)
+    // Fullscreen Starry Night 2D 5'7" Surfer Wave Visualizer
     const overlay = document.getElementById("wavePovOverlay");
-    const loadingEl = document.getElementById("povLoading");
-    const loadingText = document.getElementById("povLoadingText");
     const hintEl = document.getElementById("povCameraHint");
 
-    const openPov = async () => {
+    const openPov = () => {
       this.povOverrideFt = null;
+      this.syncWavePov();
       overlay.classList.add("open");
       overlay.setAttribute("aria-hidden", "false");
-      if (!this.povRenderer.ready) {
-        loadingEl.classList.add("visible");
-      }
-      const ok = await this.povRenderer.ensureInitialized((msg) => {
-        loadingText.textContent = msg;
-      });
-      if (!ok) return;
-      loadingEl.classList.remove("visible");
-      this.syncWavePov();
-      this.povRenderer.applyViewMode(this.povRenderer.state.viewMode, true);
       this.povRenderer.start();
     };
     const closePov = () => {
@@ -172,9 +161,8 @@ export class AppController {
 
     const modeButtons = document.querySelectorAll("[data-pov-mode]");
     const modeHints = {
-      side: "Drag to adjust angle · Scroll to zoom",
-      pov: "Drag to look around from the board",
-      orbit: "Drag 360° around the wave · Scroll to zoom"
+      side: "Hand-painted impasto scale · Live conditions",
+      pov: "Looking from eye height on your board"
     };
     modeButtons.forEach((btn) => {
       btn.addEventListener("click", () => {
