@@ -239,8 +239,9 @@ export class ChartRenderer {
     const yForVal = (v) => padT + plotH - ((v - minH) / rangeH) * plotH;
 
     const grad = ctx.createLinearGradient(0, padT, 0, padT + plotH);
-    grad.addColorStop(0, "rgba(79, 70, 229, 0.22)");
-    grad.addColorStop(1, "rgba(79, 70, 229, 0.01)");
+    grad.addColorStop(0, "rgba(11, 42, 48, 0.34)");
+    grad.addColorStop(0.6, "rgba(59, 142, 160, 0.22)");
+    grad.addColorStop(1, "rgba(59, 142, 160, 0.02)");
 
     ctx.beginPath();
     points.forEach((p, idx) => {
@@ -262,11 +263,12 @@ export class ChartRenderer {
       if (idx === 0) ctx.moveTo(px, py);
       else ctx.lineTo(px, py);
     });
-    ctx.strokeStyle = "#4f46e5";
-    ctx.lineWidth = 2;
+    ctx.strokeStyle = "#0B2A30";
+    ctx.lineWidth = 2.6;
+    ctx.lineJoin = "round";
     ctx.stroke();
 
-    ctx.font = `600 10px ${ChartRenderer.FONT}`;
+    ctx.font = `700 10.5px ${ChartRenderer.FONT}`;
     ctx.textAlign = "center";
     for (const hl of hiloList) {
       if (hl.time < startTs || hl.time > endTs) continue;
@@ -274,20 +276,24 @@ export class ChartRenderer {
       const px = xForTs(hl.time);
       const py = yForVal(v);
 
-      ctx.fillStyle = "#1e293b";
+      ctx.fillStyle = "#0B2A30";
       ctx.beginPath();
-      ctx.arc(px, py, 3, 0, Math.PI * 2);
+      ctx.arc(px, py, 3.6, 0, Math.PI * 2);
       ctx.fill();
+      ctx.strokeStyle = "#76E694";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
 
       const unit = isMetric ? "m" : "ft";
-      ctx.fillText(`${hl.type} ${v.toFixed(1)}${unit}`, px, py - 8);
+      ctx.fillStyle = "#0B2A30";
+      ctx.fillText(`${hl.type} ${v.toFixed(1)}${unit}`, px, py - 9);
     }
 
     if (activeSlotTs >= startTs && activeSlotTs <= endTs) {
       const nowX = xForTs(activeSlotTs);
-      ctx.strokeStyle = "#1e293b";
-      ctx.lineWidth = 1.5;
-      ctx.setLineDash([3, 3]);
+      ctx.strokeStyle = "#FFFFFF";
+      ctx.lineWidth = 2;
+      ctx.setLineDash([4, 4]);
       ctx.beginPath();
       ctx.moveTo(nowX, padT);
       ctx.lineTo(nowX, padT + plotH);
@@ -295,8 +301,8 @@ export class ChartRenderer {
       ctx.setLineDash([]);
     }
 
-    ctx.fillStyle = "#64748b";
-    ctx.font = `500 10px ${ChartRenderer.FONT}`;
+    ctx.fillStyle = "rgba(11, 42, 48, 0.78)";
+    ctx.font = `700 10px ${ChartRenderer.FONT}`;
     for (let i = 0; i < hourly24.length; i += 6) {
       const x = xForTs(hourly24[i].timestamp);
       const lbl = new Date(hourly24[i].timestamp).toLocaleTimeString([], { hour: "numeric" });
@@ -338,6 +344,14 @@ export class ChartRenderer {
     const barStep = plotW / sampledSlots.length;
     const barW = Math.max(3, barStep - 2.5);
 
+    // Subtle baseline rule
+    ctx.strokeStyle = "rgba(11, 42, 48, 0.25)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(padL, padT + plotH);
+    ctx.lineTo(padL + plotW, padT + plotH);
+    ctx.stroke();
+
     sampledSlots.forEach((item, idx) => {
       const val = isMetric ? item.analysis.maxFaceFt * 0.3048 : item.analysis.maxFaceFt;
       const barH = Math.max(4, (val / maxFace) * plotH);
@@ -348,17 +362,27 @@ export class ChartRenderer {
       const q = item.analysis.qualityClass;
 
       if (isSelected) {
-        ctx.fillStyle = "#1e293b";
+        ctx.fillStyle = "#FFFFFF";
       } else {
-        ctx.fillStyle = q === "EPIC" ? "#7c3aed" : q === "GOOD" ? "#10b981" : q === "FAIR" ? "#6366f1" : "#cbd5e1";
+        ctx.fillStyle =
+          q === "EPIC" ? "#0B2A30"
+          : q === "GOOD" ? "#1E6676"
+          : q === "FAIR" ? "#3B8EA0"
+          : "rgba(11, 42, 48, 0.26)";
       }
 
       ctx.fillRect(x, y, barW, barH);
 
+      if (isSelected) {
+        ctx.strokeStyle = "#0B2A30";
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(x, y, barW, barH);
+      }
+
       if (idx % 8 === 0) {
         const dName = new Date(item.slot.timestamp).toLocaleDateString([], { weekday: "short" });
-        ctx.fillStyle = "#64748b";
-        ctx.font = `600 10px ${ChartRenderer.FONT}`;
+        ctx.fillStyle = "rgba(11, 42, 48, 0.78)";
+        ctx.font = `700 10px ${ChartRenderer.FONT}`;
         ctx.textAlign = "left";
         ctx.fillText(dName, x, h - 5);
       }

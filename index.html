@@ -3,239 +3,378 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Swell — Progressive Surf Report & Satellite Compass</title>
+  <title>Swell — Surf Report, Live Cams &amp; 5'7" Wave View</title>
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
 
-  <!-- TOP NAVIGATION BAR -->
-  <header class="top-bar">
-    <div class="bar-left">
-      <button class="spot-current-btn" id="btnOpenSpots">
-        <span id="navSpotName">Melbourne Shores</span>
-        <span class="region-badge" id="navSpotRegion">Florida</span>
-        <span style="color: var(--text-muted); font-size: 0.75rem;">▾</span>
-      </button>
-      <button id="btnResetNow" class="btn-soft" style="display: none;">Return to Live Now</button>
-    </div>
+  <!-- =======================================================================
+       TOP NAVIGATION & SPOT HERO STRIP (BLUE #3B8EA0)
+       ======================================================================= -->
+  <header class="top-band band-blue">
+    <div class="band-inner">
+      <nav class="top-nav">
+        <div class="nav-left">
+          <button class="brand-spot-btn" id="btnOpenSpots">
+            <span class="brand-dot" aria-hidden="true"></span>
+            <span id="navSpotName">Melbourne Shores</span>
+            <span class="nav-region" id="navSpotRegion">Florida</span>
+            <span class="caret">▾</span>
+          </button>
+          <button id="btnResetNow" class="ghost-btn" style="display: none;">Return to Live Now</button>
+        </div>
 
-    <div class="top-actions">
-      <button id="btnUnits">FT / MPH / °F</button>
-      <button id="btnRefresh" title="Refresh Live Buoy & Weather">↻</button>
-      <button id="btnOpenDrawer2" class="btn-dark">All 114 Beaches</button>
+        <div class="nav-right">
+          <button id="btnUnits" class="ghost-btn">FT / MPH / °F</button>
+          <button id="btnRefresh" class="ghost-btn" title="Refresh Live Buoy & Weather">↻</button>
+          <button id="btnOpenDrawer2" class="ghost-btn ghost-strong">All 114 Beaches</button>
+        </div>
+      </nav>
+
+      <div class="alert-line" id="alertBanner"></div>
+
+      <div class="hero-row">
+        <div class="hero-main">
+          <h1>
+            <span id="spotTitle">Melbourne Shores</span>
+            <button class="fav-btn" id="heroFavBtn" title="Save Favorite">★</button>
+          </h1>
+          <div class="hero-meta" id="spotSubtitle">Florida · Sand &amp; Coquina Beachbreak · Live Now</div>
+          <p class="hero-call" id="amateurSummary">Fun waist-to-chest high waves with clean offshore winds. Great for most boards.</p>
+          <div class="hero-cta-row">
+            <button class="cta-green" id="btnOpenWavePov">
+              <span>⤢</span> Open 5'7" Wave View (Fullscreen)
+            </button>
+            <a class="cta-link" href="#camsSection">Live Surf Cams ↓</a>
+          </div>
+        </div>
+
+        <div class="hero-height">
+          <div class="big-range" id="heroSurfRange">3–4 ft</div>
+          <div class="quality-line" id="heroQualityBadge">GOOD · ★★★★</div>
+        </div>
+      </div>
     </div>
   </header>
 
-  <div class="container">
-    <div class="alert-banner" id="alertBanner"></div>
-
-    <!-- =======================================================================
-         TIER 1: THE BASICS (Simple At-a-Glance Summary + Local Beach Weather)
-         ======================================================================= -->
-    <div class="tier-header">
-      <span class="tier-title">1. Quick Surf & Beach Check</span>
-      <span class="tier-tag">Everyday Overview</span>
-    </div>
-
-    <section class="hero-panel">
-      <div class="hero-left">
-        <h1>
-          <span id="spotTitle">Melbourne Shores</span>
-          <button class="fav-btn" id="heroFavBtn" title="Save Favorite">★</button>
-        </h1>
-        <div class="hero-meta" id="spotSubtitle">Florida · Sand & Coquina Beachbreak · Viewing: Live Now</div>
-        <div class="amateur-call" id="amateurSummary">Fun waist-to-chest high waves with clean offshore winds. Great for most boards.</div>
-      </div>
-
-      <div class="hero-right">
-        <div class="big-surf-size" id="heroSurfRange">3–4 ft</div>
-        <span class="quality-tag q-GOOD" id="heroQualityBadge">GOOD · ★★★★</span>
-      </div>
-    </section>
-
-    <!-- 5 Simple Surf Cards (Wave Vibe, Wind Feel, Tide Stage, Crowdedness, Kook Meter) -->
-    <section class="basic-grid">
-      <div class="metric-tile">
-        <div class="tile-label"><span>Wave Vibe</span><span id="tileBoardRec">Short / Funboard</span></div>
-        <div class="tile-val" id="tileWaveScale">Waist – Chest</div>
-        <div class="tile-sub" id="tileSurfaceNote">Clean face condition</div>
-      </div>
-
-      <div class="metric-tile">
-        <div class="tile-label"><span>Wind Feel</span><span id="tileWindQuality">Clean</span></div>
-        <div class="tile-val" id="tileWindSimple">8 mph Offshore</div>
-        <div class="tile-sub" id="tileWindGustSimple">Gusts to 11 mph</div>
-      </div>
-
-      <div class="metric-tile">
-        <div class="tile-label"><span>Tide Stage</span><span id="tileTideStage">Mid Tide</span></div>
-        <div class="tile-val" id="tileTideHeight">2.4 ft</div>
-        <div class="tile-sub" id="tileTideNext">Rising toward High</div>
-      </div>
-
-      <div class="metric-tile">
-        <div class="tile-label"><span>Crowdedness</span><span id="tileCrowdScore">5.5 / 10</span></div>
-        <div class="tile-val" id="tileCrowdLabel">Moderate</div>
-        <div class="crowd-track">
-          <div class="crowd-fill" id="tileCrowdBar" style="width: 55%; background: #4f46e5;"></div>
-        </div>
-        <div class="tile-sub" id="tileCrowdSub">Manageable peak</div>
-      </div>
-
-      <div class="metric-tile">
-        <div class="tile-label"><span>Kook Meter</span><span id="tileKookScore">4.0 / 10</span></div>
-        <div class="tile-val" id="tileKookLabel">Some Wavestorms</div>
-        <div class="crowd-track">
-          <div class="crowd-fill" id="tileKookBar" style="width: 40%; background: #f59e0b;"></div>
-        </div>
-        <div class="tile-sub" id="tileKookSub">Watch for flying foamies</div>
-      </div>
-    </section>
-
-    <!-- Local Beach Weather & Water Strip -->
-    <section class="weather-strip">
-      <div class="metric-tile">
-        <div class="tile-label"><span>Weather</span><span id="wxConditionIcon">☀</span></div>
-        <div class="tile-val" id="wxAirTemp">78 °F</div>
-        <div class="tile-sub" id="wxSkyDesc">Mostly Clear · Feels 79°</div>
-      </div>
-
-      <div class="metric-tile">
-        <div class="tile-label"><span>Water Temp</span><span>Buoy / SST</span></div>
-        <div class="tile-val" id="wxWaterTemp">74 °F</div>
-        <div class="tile-sub" id="wxWetsuit">Rashguard / Spring Suit</div>
-      </div>
-
-      <div class="metric-tile">
-        <div class="tile-label"><span>UV Index</span><span id="wxUvLevel">High</span></div>
-        <div class="tile-val" id="wxUvVal">UV 7</div>
-        <div class="tile-sub" id="wxSunscreen">Sunscreen advised</div>
-      </div>
-
-      <div class="metric-tile">
-        <div class="tile-label"><span>Rain & Clouds</span><span>Precip</span></div>
-        <div class="tile-val" id="wxRainProb">10% Rain</div>
-        <div class="tile-sub" id="wxCloudCover">20% Cloud Cover</div>
-      </div>
-
-      <div class="metric-tile">
-        <div class="tile-label"><span>Daylight</span><span>Solar</span></div>
-        <div class="tile-val" id="wxSunset">6:45 PM</div>
-        <div class="tile-sub" id="wxSunrise">First light 6:15 AM</div>
-      </div>
-    </section>
-
-    <!-- =======================================================================
-         TIER 2: FORECAST CHARTS & 7-DAY OUTLOOK (Intermediate)
-         ======================================================================= -->
-    <div class="tier-header">
-      <span class="tier-title">2. Tides & 7-Day Forecast</span>
-      <span class="tier-tag">Click Any Hour or Day to Inspect</span>
-    </div>
-
-    <section class="charts-row">
-      <div class="chart-box">
-        <div class="tile-label">
-          <span>24-Hour Tide Curve (MLLW)</span>
-          <span id="tideStationLabel">NOAA Station</span>
-        </div>
-        <div class="canvas-container">
-          <canvas id="tideCanvas"></canvas>
-        </div>
-      </div>
-
-      <div class="chart-box">
-        <div class="tile-label">
-          <span>7-Day Surf Height Trend (3-Hr Bars)</span>
-          <span>Click bar to time-travel</span>
-        </div>
-        <div class="canvas-container">
-          <canvas id="swellCanvas"></canvas>
-        </div>
-      </div>
-    </section>
-
-    <section class="day-strip" id="dayStrip"></section>
-
-    <!-- =======================================================================
-         TIER 3: ADVANCED SWELL COMPASS MAP & WAVE PHYSICS (Scroll Down)
-         ======================================================================= -->
-    <div class="tier-header">
-      <span class="tier-title">3. Directional Swell Map & Advanced Wave Telemetry</span>
-      <span class="tier-tag">Directional Wedges + Spectral Breakdown</span>
-    </div>
-
-    <section class="advanced-grid">
-      <!-- Surfline-Style Aerial Satellite Swell & Wind Compass Map -->
-      <div class="swell-map-card">
-        <div class="tile-label">
-          <span>Aerial Swell & Wind Compass</span>
-          <span id="mapCoordsLabel">28.02°N, 80.53°W</span>
-        </div>
-        <div class="swell-map-wrap">
-          <canvas id="swellMapCanvas"></canvas>
-        </div>
-        <div class="swell-map-legend">
-          <span><i class="legend-dot" style="background: #f97316;"></i>Primary Swell</span>
-          <span><i class="legend-dot" style="background: #eab308;"></i>Secondary Swell</span>
-          <span><i class="legend-dot" style="background: #38bdf8;"></i>Wind Wedge</span>
-          <span><b>↑</b> Ideal Offshore</span>
-        </div>
-      </div>
-
-      <!-- Deep Oceanographic Telemetry & 3-Hour Table -->
-      <div class="telemetry-card">
-        <div>
-          <div class="tile-label" style="margin-bottom: 10px;">
-            <span>Directional Swell Trains & Wave Physics</span>
-            <span id="telemetryStatus">Live NOAA + Open-Meteo</span>
-          </div>
-          <div class="telemetry-grid">
-            <div class="tech-box">
-              <div class="tile-label"><span>Primary Swell</span><span id="advAlign">Direct</span></div>
-              <div class="tech-val" id="advPrimarySwell">3.5ft @ 12s</div>
-              <div class="tile-sub" id="advPrimaryDir">72° ENE · Groundswell</div>
-            </div>
-            <div class="tech-box">
-              <div class="tile-label"><span>Secondary Swell</span><span>Train 2</span></div>
-              <div class="tech-val" id="advSecSwell">1.8ft @ 8s</div>
-              <div class="tile-sub" id="advSecDir">110° ESE · Windswell</div>
-            </div>
-            <div class="tech-box">
-              <div class="tile-label"><span>Wave Energy</span><span>Power</span></div>
-              <div class="tech-val" id="advEnergy">215 kJ</div>
-              <div class="tile-sub" id="advSpotWindow">Ideal: 45°–115°</div>
-            </div>
-          </div>
-        </div>
-
-        <div class="mini-table-wrap">
-          <table class="mini-table">
-            <thead>
-              <tr>
-                <th>Time</th>
-                <th>Face</th>
-                <th>Primary Swell</th>
-                <th>Energy</th>
-                <th>Wind</th>
-                <th>Crowdedness</th>
-                <th>Kook Meter</th>
-              </tr>
-            </thead>
-            <tbody id="hourlyTableBody"></tbody>
-          </table>
-        </div>
-      </div>
-    </section>
+  <!-- Organic curved wave divider: Blue -> Green -->
+  <div class="wave-seam bg-blue" aria-hidden="true">
+    <svg viewBox="0 0 1440 72" preserveAspectRatio="none">
+      <path d="M0,44 C320,84 760,-10 1440,38 L1440,72 L0,72 Z" fill="#76E694"></path>
+    </svg>
   </div>
 
-  <!-- SLIDE-OUT DRAWER (114 SURF BREAKS DIRECTORY) -->
+  <!-- =======================================================================
+       ROW 1: ALL CHARTS PANEL (GREEN #76E694)
+       ======================================================================= -->
+  <section class="band band-green" id="chartsSection">
+    <div class="band-inner">
+      <div class="section-heading">
+        <div>
+          <span class="eyebrow">Charts &amp; Compass</span>
+          <h2>Tides, 7-Day Surf &amp; Directional Swell</h2>
+        </div>
+        <span class="section-note">Click any hour, bar, or day to inspect</span>
+      </div>
+
+      <div class="charts-layout">
+        <div class="charts-stack">
+          <div class="chart-open">
+            <div class="chart-meta">
+              <span>24-Hour Tide Curve (MLLW)</span>
+              <span id="tideStationLabel">NOAA Station</span>
+            </div>
+            <div class="canvas-wrap">
+              <canvas id="tideCanvas"></canvas>
+            </div>
+          </div>
+
+          <div class="chart-open">
+            <div class="chart-meta">
+              <span>7-Day Surf Height Trend (3-Hr Bars)</span>
+              <span>Click bar to time-travel</span>
+            </div>
+            <div class="canvas-wrap">
+              <canvas id="swellCanvas"></canvas>
+            </div>
+          </div>
+        </div>
+
+        <div class="compass-open">
+          <div class="chart-meta">
+            <span>Aerial Swell &amp; Wind Compass</span>
+            <span id="mapCoordsLabel">28.02°N, 80.53°W</span>
+          </div>
+          <div class="compass-wrap">
+            <canvas id="swellMapCanvas"></canvas>
+          </div>
+          <div class="compass-legend">
+            <span><i class="legend-swatch" style="background: #f97316;"></i>Primary Swell</span>
+            <span><i class="legend-swatch" style="background: #facc15;"></i>Secondary</span>
+            <span><i class="legend-swatch" style="background: #38bdf8;"></i>Wind</span>
+            <span><b>↑</b> Offshore</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="day-timeline" id="dayStrip"></div>
+    </div>
+  </section>
+
+  <!-- Organic curved wave divider: Green -> Blue -->
+  <div class="wave-seam bg-green" aria-hidden="true">
+    <svg viewBox="0 0 1440 72" preserveAspectRatio="none">
+      <path d="M0,26 C440,78 960,-8 1440,42 L1440,72 L0,72 Z" fill="#3B8EA0"></path>
+    </svg>
+  </div>
+
+  <!-- =======================================================================
+       ROW 2: ALL SURF & BEACH INFORMATION (BLUE #3B8EA0)
+       ======================================================================= -->
+  <section class="band band-blue" id="infoSection">
+    <div class="band-inner">
+      <div class="section-heading">
+        <div>
+          <span class="eyebrow">Current Conditions</span>
+          <h2>Surf &amp; Beach Information</h2>
+        </div>
+        <span class="section-note" id="infoTimeNote">Live ocean &amp; weather readout</span>
+      </div>
+
+      <!-- Surf Metrics (open borderless columns) -->
+      <div class="info-row">
+        <div class="info-item">
+          <div class="info-label"><span>Wave Vibe</span><span id="tileBoardRec">Short / Funboard</span></div>
+          <div class="info-val" id="tileWaveScale">Waist – Chest</div>
+          <div class="info-sub" id="tileSurfaceNote">Clean face condition</div>
+        </div>
+
+        <div class="info-item">
+          <div class="info-label"><span>Wind Feel</span><span id="tileWindQuality">Clean</span></div>
+          <div class="info-val" id="tileWindSimple">8 mph Offshore</div>
+          <div class="info-sub" id="tileWindGustSimple">Gusts to 11 mph</div>
+        </div>
+
+        <div class="info-item">
+          <div class="info-label"><span>Tide Stage</span><span id="tileTideStage">Mid Tide</span></div>
+          <div class="info-val" id="tileTideHeight">2.4 ft</div>
+          <div class="info-sub" id="tileTideNext">Rising toward High</div>
+        </div>
+
+        <div class="info-item">
+          <div class="info-label"><span>Crowdedness</span><span id="tileCrowdScore">5.5 / 10</span></div>
+          <div class="info-val" id="tileCrowdLabel">Moderate</div>
+          <div class="meter-track"><div class="meter-fill" id="tileCrowdBar" style="width: 55%;"></div></div>
+          <div class="info-sub" id="tileCrowdSub">Manageable peak</div>
+        </div>
+
+        <div class="info-item">
+          <div class="info-label"><span>Kook Meter</span><span id="tileKookScore">4.0 / 10</span></div>
+          <div class="info-val" id="tileKookLabel">Some Foamies</div>
+          <div class="meter-track"><div class="meter-fill" id="tileKookBar" style="width: 40%;"></div></div>
+          <div class="info-sub" id="tileKookSub">Watch for flying foamies</div>
+        </div>
+      </div>
+
+      <hr class="band-rule" />
+
+      <!-- Beach Weather Metrics -->
+      <div class="info-row">
+        <div class="info-item">
+          <div class="info-label"><span>Weather</span><span id="wxConditionIcon">☀</span></div>
+          <div class="info-val" id="wxAirTemp">78 °F</div>
+          <div class="info-sub" id="wxSkyDesc">Mostly Clear · Feels 79°</div>
+        </div>
+
+        <div class="info-item">
+          <div class="info-label"><span>Water Temp</span><span>Buoy / SST</span></div>
+          <div class="info-val" id="wxWaterTemp">74 °F</div>
+          <div class="info-sub" id="wxWetsuit">Rashguard / Spring Suit</div>
+        </div>
+
+        <div class="info-item">
+          <div class="info-label"><span>UV Index</span><span id="wxUvLevel">High</span></div>
+          <div class="info-val" id="wxUvVal">UV 7</div>
+          <div class="info-sub" id="wxSunscreen">Sunscreen advised</div>
+        </div>
+
+        <div class="info-item">
+          <div class="info-label"><span>Rain &amp; Clouds</span><span>Precip</span></div>
+          <div class="info-val" id="wxRainProb">10% Rain</div>
+          <div class="info-sub" id="wxCloudCover">20% Cloud Cover</div>
+        </div>
+
+        <div class="info-item">
+          <div class="info-label"><span>Daylight</span><span>Solar</span></div>
+          <div class="info-val" id="wxSunset">Set 6:45 PM</div>
+          <div class="info-sub" id="wxSunrise">Rise 6:15 AM</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Organic curved wave divider: Blue -> Green -->
+  <div class="wave-seam bg-blue" aria-hidden="true">
+    <svg viewBox="0 0 1440 72" preserveAspectRatio="none">
+      <path d="M0,40 C380,-6 920,82 1440,26 L1440,72 L0,72 Z" fill="#76E694"></path>
+    </svg>
+  </div>
+
+  <!-- =======================================================================
+       ROW 3: SWELL TELEMETRY & 3-HOUR BREAKDOWN (GREEN #76E694)
+       ======================================================================= -->
+  <section class="band band-green" id="telemetrySection">
+    <div class="band-inner">
+      <div class="section-heading">
+        <div>
+          <span class="eyebrow">Wave Physics</span>
+          <h2>Swell Trains &amp; 3-Hour Forecast</h2>
+        </div>
+        <span class="section-note" id="telemetryStatus">Live NOAA + Open-Meteo</span>
+      </div>
+
+      <div class="physics-row">
+        <div class="physics-item">
+          <div class="info-label"><span>Primary Swell</span><span id="advAlign">Direct</span></div>
+          <div class="physics-val" id="advPrimarySwell">3.5ft @ 12s</div>
+          <div class="info-sub" id="advPrimaryDir">72° ENE · Primary</div>
+        </div>
+
+        <div class="physics-item">
+          <div class="info-label"><span>Secondary Swell</span><span>Train 2</span></div>
+          <div class="physics-val" id="advSecSwell">1.8ft @ 8s</div>
+          <div class="info-sub" id="advSecDir">110° ESE · Secondary</div>
+        </div>
+
+        <div class="physics-item">
+          <div class="info-label"><span>Wave Energy</span><span>Power</span></div>
+          <div class="physics-val" id="advEnergy">215 kJ</div>
+          <div class="info-sub" id="advSpotWindow">Ideal: 45°–120° | Offshore: 255°</div>
+        </div>
+      </div>
+
+      <div class="table-open-wrap">
+        <table class="open-table">
+          <thead>
+            <tr>
+              <th>Time</th>
+              <th>Face</th>
+              <th>Primary Swell</th>
+              <th>Energy</th>
+              <th>Wind</th>
+              <th>Crowdedness</th>
+              <th>Kook Meter</th>
+            </tr>
+          </thead>
+          <tbody id="hourlyTableBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- Organic curved wave divider: Green -> Blue -->
+  <div class="wave-seam bg-green" aria-hidden="true">
+    <svg viewBox="0 0 1440 72" preserveAspectRatio="none">
+      <path d="M0,34 C420,82 1020,-12 1440,36 L1440,72 L0,72 Z" fill="#3B8EA0"></path>
+    </svg>
+  </div>
+
+  <!-- =======================================================================
+       ROW 4: LIVE SURF CAMS (BLUE #3B8EA0)
+       ======================================================================= -->
+  <section class="band band-blue" id="camsSection">
+    <div class="band-inner">
+      <div class="section-heading">
+        <div>
+          <span class="eyebrow">Live Video Feeds</span>
+          <h2 id="camsTitle">Surf Cams · Melbourne Shores</h2>
+        </div>
+        <span class="section-note" id="camsStatusNote">Public portals + custom YouTube embed</span>
+      </div>
+
+      <div class="cams-layout">
+        <div class="cam-links-col">
+          <p class="cams-intro">
+            Paid networks like Surfline block direct iframe embedding, so below are free public live cam links for this beach and region. You can also paste any YouTube Live URL to embed a feed right here.
+          </p>
+          <div class="cam-link-list" id="camLinksList"></div>
+        </div>
+
+        <div class="cam-player-col">
+          <form class="cam-embed-form" id="camEmbedForm">
+            <input
+              type="url"
+              id="camEmbedInput"
+              class="open-input"
+              placeholder="Paste YouTube Live or embed URL for this spot..."
+            />
+            <button type="submit" class="cta-green">Load Cam</button>
+            <button type="button" id="camClearBtn" class="ghost-btn" style="display: none;">Clear</button>
+          </form>
+
+          <div class="cam-stage" id="camStage">
+            <div class="cam-empty" id="camEmptyState">
+              <div class="cam-empty-title">No custom live stream attached yet</div>
+              <p>Paste a YouTube Live link above to watch directly inside this panel, or open any free cam portal on the left.</p>
+            </div>
+            <iframe
+              id="camIframe"
+              title="Live Surf Cam"
+              allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
+              allowfullscreen
+              style="display: none;"
+            ></iframe>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- =======================================================================
+       FULLSCREEN 5'7" SURFER POV WAVE VISUALIZER
+       ======================================================================= -->
+  <div class="pov-overlay" id="wavePovOverlay" aria-hidden="true">
+    <canvas id="wavePovCanvas"></canvas>
+
+    <div class="pov-hud-top">
+      <div class="pov-title-block">
+        <span class="pov-eyebrow">5'7" SURFER PERSPECTIVE · REAL-TIME SCALE</span>
+        <h2 id="povSpotHeading">Melbourne Shores · 3–4 ft</h2>
+      </div>
+
+      <div class="pov-actions">
+        <button class="pov-btn active" data-pov-mode="pov" id="btnModePov">On Your Board</button>
+        <button class="pov-btn" data-pov-mode="side" id="btnModeSide">5'7" Side Scale</button>
+        <button class="pov-btn" id="btnToggleStance">Standing (5'7")</button>
+        <button class="pov-btn" id="btnPovFullscreen" title="Browser Fullscreen">⛶ Fullscreen</button>
+        <button class="pov-btn pov-close" id="btnCloseWavePov" title="Close (Esc)">✕</button>
+      </div>
+    </div>
+
+    <div class="pov-hud-bottom">
+      <div class="pov-slider-group">
+        <label for="povHeightSlider">
+          Wave Face Height: <strong id="povSliderVal">3.5 ft</strong>
+          <button type="button" class="pov-reset-link" id="btnPovResetLive">Use Live Forecast</button>
+        </label>
+        <input type="range" id="povHeightSlider" min="1" max="16" step="0.5" value="3.5" />
+      </div>
+
+      <div class="pov-stats" id="povLiveMeta">
+        12s Period · 8 mph Offshore · 74°F Water
+      </div>
+    </div>
+  </div>
+
+  <!-- =======================================================================
+       SLIDE-OUT DRAWER (114 SURF BREAKS DIRECTORY)
+       ======================================================================= -->
   <div class="drawer-backdrop" id="drawerBackdrop"></div>
 
   <aside class="drawer" id="mainDrawer">
     <div class="drawer-header">
       <h2>Select Surf Break (114 Spots)</h2>
-      <button id="btnCloseDrawer" style="padding: 4px 9px;">✕</button>
+      <button id="btnCloseDrawer" class="ghost-btn-dark">✕</button>
     </div>
 
     <input type="text" id="spotSearch" class="search-box" placeholder="Search Melbourne Shores, Venice, Topanga, Malibu..." />
@@ -243,11 +382,11 @@
     <div class="region-pills" id="regionTabs">
       <button class="region-pill active" data-region="ALL">All (114)</button>
       <button class="region-pill" data-region="Florida">Florida (27)</button>
-      <button class="region-pill" data-region="LA & SoCal">LA & SoCal (30)</button>
+      <button class="region-pill" data-region="LA & SoCal">LA &amp; SoCal (30)</button>
       <button class="region-pill" data-region="NorCal">NorCal (13)</button>
       <button class="region-pill" data-region="Hawaii">Hawaii (16)</button>
       <button class="region-pill" data-region="East Coast">East Coast (20)</button>
-      <button class="region-pill" data-region="Gulf & PNW">Gulf & PNW (8)</button>
+      <button class="region-pill" data-region="Gulf & PNW">Gulf &amp; PNW (8)</button>
       <button class="region-pill" data-region="FAV">★ Saved</button>
     </div>
 

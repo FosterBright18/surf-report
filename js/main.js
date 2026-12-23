@@ -2,10 +2,13 @@ import { SPOTS } from "./spotsData.js";
 import { MarineApiClient } from "./marineApiClient.js";
 import { SurfAnalyticsEngine } from "./surfAnalyticsEngine.js";
 import { ChartRenderer } from "./chartRenderer.js";
+import { SurfCamsData } from "./surfCamsData.js";
+import { WavePovRenderer } from "./wavePovRenderer.js";
 
 /**
  * Orchestrates spot selection, unit toggling, instant 0ms chart rendering,
- * and background live buoy synchronization.
+ * live buoy synchronization, surf cam links/embeds, and the fullscreen
+ * 5'7" Surfer POV wave visualizer.
  */
 export class AppController {
   constructor() {
@@ -19,6 +22,11 @@ export class AppController {
 
     this.selectedDayIndex = 0;
     this.activeSlotTimestamp = null;
+
+    this.lastAnalysis = null;
+    this.lastSlot = null;
+    this.povOverrideFt = null;
+    this.povRenderer = new WavePovRenderer(document.getElementById("wavePovCanvas"));
 
     this.bindEvents();
     this.renderSpotList();
@@ -99,6 +107,123 @@ export class AppController {
       this.setToLiveNow();
       this.renderAll();
     });
+
+    // Live Surf Cam custom embed form
+    document.getElementById("camEmbedForm").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const input = document.getElementById("camEmbedInput");
+      SurfCamsData.saveCustomEmbed(this.currentSpot.id, input.value);
+      this.renderSurfCams();
+    });
+
+    document.getElementById("camClearBtn").addEventListener("click", () => {
+      SurfCamsData.saveCustomEmbed(this.currentSpot.id, "");
+      document.getElementById("camEmbedInput").value = "";
+      this.renderSurfCams();
+    });
+
+    // Fullscreen 5'7" Surfer POV Wave Visualizer
+    const overlay = document.getElementById("wavePovOverlay");
+    const openPov = () => {
+      this.povOverrideFt = null;
+      this.syncWavePov();
+      overlay.classList.add("open");
+      overlay.setAttribute("aria-hidden", "false");
+      this.povRenderer.start();
+    };
+    const closePov = () => {
+      overlay.classList.remove("open");
+      overlay.setAttribute("aria-hidden", "true");
+      this.povRenderer.stop();
+      if (document.fullscreenElement) {
+        document.exitFullscreen().catch(() => {});
+      }
+    };
+
+    document.getElementById("btnOpenWavePov").addEventListener("click", openPov);
+    document.getElementById("btnCloseWavePov").addEventListener("click", closePov);
+
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && overlay.classList.contains("open")) {
+        closePov();
+      }
+    });
+
+    document.getElementById("btnPovFullscreen").addEventListener("click", () => {
+      if (!document.fullscreenElement) {
+        overlay.requestFullscreen?.().catch(() => {});
+      } else {
+        document.exitFullscreen?.().catch(() => {});
+      }
+    });
+
+    const modePov = document.getElementById("btnModePov");
+    const modeSide = document.getElementById("btnModeSide");
+    modePov.addEventListener("click", () => {
+      this.povRenderer.updateState({ viewMode: "pov" });
+      modePov.classList.add("active");
+      modeSide.classList.remove("active");
+    });
+    modeSide.addEventListener("click", () => {
+      this.povRenderer.updateState({ viewMode: "side" });
+      modeSide.classList.add("active");
+      modePov.classList.remove("active");
+    });
+
+    const stanceBtn = document.getElementById("btnToggleStance");
+    stanceBtn.addEventListener("click", () => {
+      const next = this.povRenderer.state.stance === "standing" ? "crouched" : "standing";
+      this.povRenderer.updateState({ stance: next });
+      stanceBtn.textContent = next === "standing" ? "Standing (5'7\")" : "Crouched Stance (4'6\" eyes)";
+    });
+
+    document.getElementById("povHeightSlider").addEventListener("input", (e) => {
+      this.povOverrideFt = parseFloat(e.target.value);
+      this.syncWavePov();
+    });
+
+    document.getElementById("btnPovResetLive").addEventListener("click", () => {
+      this.povOverrideFt = null;
+      this.syncWavePov();
+    });
+  }
+
+  syncWavePov() {
+    if (!this.lastAnalysis || !this.lastSlot) return;
+    const liveFt = Number(((this.lastAnalysis.minFaceFt + this.lastAnalysis.maxFaceFt) / 2).toFixed(1));
+    const activeFt = this.povOverrideFt !== null ? this.povOverrideFt : liveFt;
+
+    this.povRenderer.updateState({
+      spotName: this.currentSpot.name,
+      region: this.currentSpot.region,
+      waveHeightFt: activeFt,
+      periodS: this.lastSlot.swellPeriodS,
+      windMph: Math.round(this.lastAnalysis.windMph),
+      windLabel: this.lastAnalysis.windLabel,
+      waterTempF: this.lastSlot.waterTempF,
+      weatherCode: this.lastSlot.weatherCode,
+      isMetric: this.isMetric
+    });
+
+    const slider = document.getElementById("povHeightSlider");
+    slider.value = String(activeFt);
+
+    const htStr = this.isMetric
+      ? `${(activeFt * 0.3048).toFixed(1)} m`
+      : `${activeFt.toFixed(1)} ft`;
+    document.getElementById("povSliderVal").textContent = htStr;
+
+    const tag = this.povOverrideFt !== null ? `${htStr} preview` : `${this.lastAnalysis.minFaceFt}–${this.lastAnalysis.maxFaceFt} ft live`;
+    document.getElementById("povSpotHeading").textContent = `${this.currentSpot.name} · ${tag}`;
+
+    const windStr = this.isMetric
+      ? `${Math.round(this.lastSlot.windSpeedKmh)} km/h ${this.lastAnalysis.windLabel}`
+      : `${Math.round(this.lastAnalysis.windMph)} mph ${this.lastAnalysis.windLabel}`;
+    const wtStr = this.isMetric
+      ? `${(((this.lastSlot.waterTempF - 32) * 5) / 9).toFixed(1)}°C Water`
+      : `${Math.round(this.lastSlot.waterTempF)}°F Water`;
+    document.getElementById("povLiveMeta").textContent =
+      `${this.lastSlot.swellPeriodS}s Period · ${windStr} · ${wtStr}`;
   }
 
   renderSpotList() {
@@ -132,6 +257,7 @@ export class AppController {
 
       row.addEventListener("click", () => {
         this.currentSpot = spot;
+        this.povOverrideFt = null;
         this.renderSpotList();
         this.loadSpot(spot, false);
         document.getElementById("mainDrawer").classList.remove("open");
@@ -150,8 +276,6 @@ export class AppController {
     document.getElementById("navSpotName").textContent = spot.name;
     document.getElementById("navSpotRegion").textContent = spot.region;
 
-    // 1. INSTANT 0ms RENDER: Draw cards and all 3 canvases immediately on frame 1
-    // using either cached data or the instant baseline generator.
     const instantBundle = MarineApiClient.getInstantBundle(spot, forceRefresh);
     this.bundle = instantBundle;
     this.setToLiveNow();
@@ -160,18 +284,15 @@ export class AppController {
     const banner = document.getElementById("alertBanner");
     banner.style.display = "none";
 
-    // If we already had a fresh (<20 min) cache hit and didn't force refresh, we're done!
     if (instantBundle.fromCache && !instantBundle.isStale && !forceRefresh) {
       document.getElementById("telemetryStatus").textContent = "Cached (20m TTL)";
       return;
     }
 
-    // 2. BACKGROUND LIVE SYNC: Fetch live NOAA + Open-Meteo data without blocking the UI
     document.getElementById("telemetryStatus").textContent = "Syncing Live Buoys...";
     const requestedSpotId = spot.id;
     const liveBundle = await MarineApiClient.fetchSpotBundle(spot, forceRefresh);
 
-    // Ensure the user hasn't clicked a different beach while the request was in flight
     if (this.currentSpot.id !== requestedSpotId) return;
 
     this.bundle = liveBundle;
@@ -217,6 +338,54 @@ export class AppController {
     this.renderAll();
   }
 
+  renderSurfCams() {
+    const spot = this.currentSpot;
+    const camData = SurfCamsData.getCamsForSpot(spot);
+
+    document.getElementById("camsTitle").textContent = `Surf Cams · ${spot.name}`;
+    document.getElementById("camsStatusNote").textContent = camData.hasCuratedCam
+      ? "Verified public cam links available"
+      : "Regional cam portals + custom embed";
+
+    const listEl = document.getElementById("camLinksList");
+    listEl.innerHTML = "";
+
+    for (const item of camData.links) {
+      const a = document.createElement("a");
+      a.className = "cam-link-row";
+      a.href = item.url;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.innerHTML = `
+        <div>
+          <div class="cam-link-title">${item.label}</div>
+          <div class="cam-link-note">${item.note}</div>
+        </div>
+        <span class="cam-arrow">↗</span>
+      `;
+      listEl.appendChild(a);
+    }
+
+    const input = document.getElementById("camEmbedInput");
+    const clearBtn = document.getElementById("camClearBtn");
+    const iframe = document.getElementById("camIframe");
+    const emptyState = document.getElementById("camEmptyState");
+
+    if (camData.customEmbedUrl) {
+      input.value = camData.customEmbedUrl;
+      iframe.src = camData.customEmbedUrl;
+      iframe.style.display = "block";
+      emptyState.style.display = "none";
+      clearBtn.style.display = "inline-flex";
+    } else {
+      input.value = "";
+      iframe.src = "";
+      iframe.style.display = "none";
+      emptyState.style.display = "block";
+      clearBtn.style.display = "none";
+    }
+  }
+
   renderAll() {
     if (!this.bundle) return;
     const spot = this.currentSpot;
@@ -225,14 +394,17 @@ export class AppController {
       this.bundle.hourly[0];
 
     const a = SurfAnalyticsEngine.analyzeSlot(slot, spot, this.bundle.hiloPredictions);
+    this.lastAnalysis = a;
+    this.lastSlot = slot;
 
     const timeLabel = document.getElementById("btnResetNow").style.display === "none"
       ? "Live Now"
       : new Date(slot.timestamp).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" });
 
-    // TIER 1: Hero & Amateur Quick Check
+    // Hero Band
     document.getElementById("spotTitle").textContent = spot.name;
     document.getElementById("spotSubtitle").textContent = `${spot.region} · ${spot.bottomType} · ${timeLabel}`;
+    document.getElementById("infoTimeNote").textContent = `Viewing: ${timeLabel}`;
     document.getElementById("amateurSummary").textContent = a.amateurSummary;
     this.updateHeroFavButton();
 
@@ -242,9 +414,9 @@ export class AppController {
     document.getElementById("heroSurfRange").textContent = rangeStr;
 
     const qBadge = document.getElementById("heroQualityBadge");
-    qBadge.className = `quality-tag q-${a.qualityClass}`;
     qBadge.textContent = `${a.qualityClass} · ${"★".repeat(a.stars)}`;
 
+    // Row 2: Blue Information Panel
     document.getElementById("tileBoardRec").textContent = a.boardRec;
     document.getElementById("tileWaveScale").textContent = a.humanScale;
     document.getElementById("tileSurfaceNote").textContent = `${a.windLabel} surface texture`;
@@ -265,23 +437,17 @@ export class AppController {
       : `${a.tideInfo.heightFt.toFixed(1)} ft`;
     document.getElementById("tileTideNext").textContent = a.tideInfo.shortNext;
 
-    // Crowdedness Card
     document.getElementById("tileCrowdScore").textContent = `${a.crowdScore} / 10`;
     document.getElementById("tileCrowdLabel").textContent = a.crowdLabel;
     document.getElementById("tileCrowdSub").textContent = a.crowdSub;
-    const crowdBar = document.getElementById("tileCrowdBar");
-    crowdBar.style.width = `${a.crowdScore * 10}%`;
-    crowdBar.style.background = a.crowdColor;
+    document.getElementById("tileCrowdBar").style.width = `${a.crowdScore * 10}%`;
 
-    // Kook Meter Card
     document.getElementById("tileKookScore").textContent = `${a.kookScore} / 10`;
     document.getElementById("tileKookLabel").textContent = a.kookLabel;
     document.getElementById("tileKookSub").textContent = a.kookSub;
-    const kookBar = document.getElementById("tileKookBar");
-    kookBar.style.width = `${a.kookScore * 10}%`;
-    kookBar.style.background = a.kookColor;
+    document.getElementById("tileKookBar").style.width = `${a.kookScore * 10}%`;
 
-    // TIER 1B: Weather Strip
+    // Beach Weather Row
     const wxInfo = SurfAnalyticsEngine.weatherCodeInfo(slot.weatherCode);
     document.getElementById("wxConditionIcon").textContent = wxInfo.icon;
     const airVal = this.isMetric
@@ -312,7 +478,7 @@ export class AppController {
     document.getElementById("wxSunset").textContent = `Set ${ss}`;
     document.getElementById("wxSunrise").textContent = `Rise ${sr}`;
 
-    // TIER 3: Advanced Swell Trains & Map
+    // Row 3: Swell Trains & Wave Physics
     document.getElementById("tideStationLabel").textContent = `NOAA #${spot.noaaStationId}`;
     document.getElementById("mapCoordsLabel").textContent = `${spot.lat.toFixed(2)}°N, ${Math.abs(spot.lon).toFixed(2)}°W`;
     document.getElementById("advAlign").textContent = a.swellAlignLabel;
@@ -334,6 +500,8 @@ export class AppController {
 
     this.renderCharts();
     this.renderDaysAndTable();
+    this.renderSurfCams();
+    this.syncWavePov();
   }
 
   renderCharts() {
@@ -402,7 +570,8 @@ export class AppController {
         ? `${(repA.minFaceFt * 0.3048).toFixed(1)}–${(repA.maxFaceFt * 0.3048).toFixed(1)}m`
         : `${repA.minFaceFt}–${repA.maxFaceFt}ft`;
 
-      const card = document.createElement("div");
+      const card = document.createElement("button");
+      card.type = "button";
       card.className = `day-card ${d === this.selectedDayIndex ? "active" : ""}`;
       card.innerHTML = `
         <div class="day-title">${dayName}</div>
@@ -428,7 +597,7 @@ export class AppController {
 
       const tr = document.createElement("tr");
       if (slot.timestamp === this.activeSlotTimestamp) {
-        tr.style.background = "var(--accent-soft)";
+        tr.classList.add("row-active");
       }
 
       const timeStr = new Date(slot.timestamp).toLocaleTimeString([], { hour: "numeric" });
@@ -448,8 +617,8 @@ export class AppController {
         <td>${swellStr}</td>
         <td>${a.energyKj} kJ</td>
         <td>${windStr}</td>
-        <td style="color: ${a.crowdColor}; font-weight: 600;">${a.crowdLabel} (${a.crowdScore})</td>
-        <td style="color: ${a.kookColor}; font-weight: 600;">${a.kookLabel} (${a.kookScore})</td>
+        <td><b>${a.crowdLabel}</b> (${a.crowdScore})</td>
+        <td><b>${a.kookLabel}</b> (${a.kookScore})</td>
       `;
 
       tr.addEventListener("click", () => {
