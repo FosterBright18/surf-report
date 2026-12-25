@@ -3,7 +3,7 @@ import { MarineApiClient } from "./marineApiClient.js?v=tidefix1";
 import { SurfAnalyticsEngine } from "./surfAnalyticsEngine.js?v=tidefix1";
 import { ChartRenderer } from "./chartRenderer.js";
 import { SurfCamsData } from "./surfCamsData.js";
-import { WavePovRenderer } from "./wavePovRenderer.js?v=optiona1";
+import { WavePovRenderer } from "./wavePovRenderer.js?v=shader1";
 
 /**
  * Orchestrates spot selection, unit toggling, instant 0ms chart rendering,
@@ -26,7 +26,10 @@ export class AppController {
     this.lastAnalysis = null;
     this.lastSlot = null;
     this.povOverrideFt = null;
-    this.povRenderer = new WavePovRenderer(document.getElementById("wavePovCanvas"));
+    this.povRenderer = new WavePovRenderer(
+      document.getElementById("wavePovCanvas"),
+      document.getElementById("waveShaderCanvas")
+    );
 
     this.bindEvents();
     this.renderSpotList();

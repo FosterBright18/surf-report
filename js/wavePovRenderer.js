@@ -1,37 +1,27 @@
+import { WaveShaderPov } from "./waveShaderPov.js?v=shader1";
+
 /**
- * Fullscreen 2D Canvas wave visualizer painted in a soft, richly blended
- * moonlit impressionist style (gentle Starry Night swirling atmosphere with
- * smooth feathered washes instead of harsh visible brushstrokes).
- *
- * Two views:
- *   - "side" : Side cross-section with a clean foot/meter ruler showing exact
- *              5'7" surfer scale right beside the curling moonlit wave.
- *   - "pov"  : First-person view from the surfer's eye height looking across
- *              the board nose down the line into the rising wave wall.
+ * Fullscreen wave visualizer:
+ *   - "side" : Soft, richly blended moonlit Canvas2D painting showing exact
+ *              5'7" surfer scale right beside the curling wave.
+ *   - "pov"  : Zero-photo real-time WebGL GLSL raymarched barrel & moonlit sky
+ *              shader (60fps, continuous 1.0–16.0 ft accuracy) with crisp
+ *              Canvas2D foreground surfboard nose + calibrated HUD overlay.
  */
 export class WavePovRenderer {
-  constructor(canvas) {
+  constructor(canvas, shaderCanvas = null) {
     this.canvas = canvas;
     this.ctx = canvas.getContext("2d");
+    this.shaderCanvas = shaderCanvas;
+    this.shaderPov = shaderCanvas ? new WaveShaderPov(shaderCanvas) : null;
     this.rafId = null;
     this.startTime = performance.now();
 
     this.mistClouds = [];
     this.swirlRibbons = [];
     this.stars = [];
-    this.sprayParticles = [];
     this.cachedW = 0;
     this.cachedH = 0;
-
-    // Option A matched multi-height painted plates for continuous interpolation
-    this.povPlates = [
-      { ft: 1.8, lipYFrac: 0.56, horizonFrac: 0.50, src: "./assets/wave_pov/pov_2ft.jpg", img: null, loaded: false },
-      { ft: 5.2, lipYFrac: 0.34, horizonFrac: 0.50, src: "./assets/wave_pov/pov_4ft.jpg", img: null, loaded: false },
-      { ft: 6.8, lipYFrac: 0.28, horizonFrac: 0.50, src: "./assets/wave_pov/pov_6ft.jpg", img: null, loaded: false },
-      { ft: 9.5, lipYFrac: 0.08, horizonFrac: 0.51, src: "./assets/wave_pov/pov_9ft.jpg", img: null, loaded: false },
-      { ft: 13.0, lipYFrac: 0.03, horizonFrac: 0.62, src: "./assets/wave_pov/pov_12ft.jpg", img: null, loaded: false }
-    ];
-    this.preloadPovPlates();
 
     this.state = {
       spotName: "Melbourne Shores",
@@ -50,31 +40,6 @@ export class WavePovRenderer {
 
     this.onResize = () => this.resize();
     window.addEventListener("resize", this.onResize);
-  }
-
-  preloadPovPlates() {
-    if (typeof Image === "undefined") return;
-    for (const plate of this.povPlates) {
-      const img = new Image();
-      img.onload = () => {
-        plate.loaded = true;
-      };
-      img.src = plate.src;
-      plate.img = img;
-    }
-  }
-
-  drawCoverImage(ctx, img, w, h, overscan = 1.045, dx = 0, dy = 0, rot = 0) {
-    const iw = img.naturalWidth || img.width || 16;
-    const ih = img.naturalHeight || img.height || 9;
-    const scale = Math.max(w / iw, h / ih) * overscan;
-    const dw = iw * scale;
-    const dh = ih * scale;
-    ctx.save();
-    ctx.translate(w * 0.5 + dx, h * 0.5 + dy);
-    ctx.rotate(rot);
-    ctx.drawImage(img, -dw * 0.5, -dh * 0.5, dw, dh);
-    ctx.restore();
   }
 
   mulberry32(seed) {
@@ -107,6 +72,9 @@ export class WavePovRenderer {
       this.cachedW = w;
       this.cachedH = h;
       this.seedScene(w, h);
+    }
+    if (this.shaderPov) {
+      this.shaderPov.resize(w, h);
     }
   }
 
@@ -170,20 +138,6 @@ export class WavePovRenderer {
         haloR: i < 9 ? 18 + rng() * 18 : 6 + rng() * 8,
         phase: rng() * Math.PI * 2,
         warm: i % 3 !== 0
-      });
-    }
-
-    // Animated sea-spray & moonlit mist particles for live idle motion in POV
-    this.sprayParticles = [];
-    for (let i = 0; i < 36; i++) {
-      this.sprayParticles.push({
-        u: rng(),
-        phase: rng(),
-        speed: 0.16 + rng() * 0.24,
-        size: 6 + rng() * 18,
-        driftX: 18 + rng() * 44,
-        riseY: 22 + rng() * 52,
-        alpha: 0.12 + rng() * 0.22
       });
     }
   }
@@ -309,6 +263,10 @@ export class WavePovRenderer {
 
     const ctx = this.ctx;
     ctx.clearRect(0, 0, w, h);
+
+    if (this.shaderCanvas) {
+      this.shaderCanvas.classList.toggle("active", this.state.viewMode === "pov" && Boolean(this.shaderPov?.available));
+    }
 
     if (this.state.viewMode === "pov") {
       this.drawPovView(ctx, w, h, t);
@@ -701,132 +659,95 @@ export class WavePovRenderer {
   }
 
   /**
-   * FIRST-PERSON POCKET VIEW (Option A · Dreamy Moonlit Painted Pocket):
-   * Smoothly interpolates across 5 bespoke moonlit artwork plates with exact
-   * continuous height mapping, live breathing ocean idle animation, drifting
-   * lip spray, shimmering moon reflections, and crisp calibrated HUD markers.
+   * FIRST-PERSON PROCEDURAL SHADER VIEW (Zero photos!):
+   * WebGL GLSL raymarched barrel & moonlit starry sky runs on #waveShaderCanvas
+   * at 60fps for every exact wave height (1.0–16.0 ft). This Canvas2D pass layers
+   * ONLY the crisp foreground surfboard nose, rail spray, and height HUD.
    */
   drawPovView(ctx, w, h, t) {
     const H = Math.max(1, Math.min(16, this.state.waveHeightFt));
     const eyeFt = this.state.stance === "crouched" ? 4.45 : 5.25;
-    const isOffshore = this.state.windLabel === "Offshore";
-    const plates = this.povPlates;
+    const shaderOk = this.shaderPov ? this.shaderPov.render(t, this.state) : false;
 
-    // 1. Find bracketing plates & smooth cubic blend factor for ANY height (1–16 ft)
-    let lowIdx = 0;
-    let highIdx = 0;
-    let blend = 0;
-
-    if (H <= plates[0].ft) {
-      lowIdx = 0;
-      highIdx = 0;
-      blend = 0;
-    } else if (H >= plates[plates.length - 1].ft) {
-      lowIdx = plates.length - 1;
-      highIdx = plates.length - 1;
-      blend = 0;
-    } else {
-      for (let i = 0; i < plates.length - 1; i++) {
-        if (H >= plates[i].ft && H <= plates[i + 1].ft) {
-          lowIdx = i;
-          highIdx = i + 1;
-          const lin = (H - plates[i].ft) / (plates[i + 1].ft - plates[i].ft);
-          blend = lin * lin * (3 - 2 * lin); // Smoothstep
-          break;
-        }
-      }
+    if (!shaderOk) {
+      // Safe fallback sky if a browser disables WebGL
+      this.drawBlendedSky(ctx, w, h, t);
     }
 
-    const pLow = plates[lowIdx];
-    const pHigh = plates[highIdx];
+    // Subtle surfer balance sway matching camera bob in the GLSL shader
+    const bob = Math.sin(t * 1.85) * 4.5 + Math.cos(t * 1.1) * 2.0;
+    const sway = Math.sin(t * 0.95) * 7.5;
 
-    // Exact continuous eye-level / lip Y positions smoothly interpolated at ANY height
-    const horizonFrac = pLow.horizonFrac * (1 - blend) + pHigh.horizonFrac * blend;
-    const baseLipFrac = pLow.lipYFrac * (1 - blend) + pHigh.lipYFrac * blend;
-    // Subtle vertical camera shift between heights + stance crouch so every 0.5 ft step reads visibly
-    const stanceShiftY = this.state.stance === "crouched" ? h * 0.025 : 0;
-    const fineHeightZoom = Math.max(0, Math.min(0.08, (H - pLow.ft) * 0.012));
+    // 1. Crisp sculpted white shortboard nose (with mint stripe, stringer & carving spray)
+    const bx = w * 0.50 + sway;
+    const noseX = bx + w * 0.05;
+    const noseY = h * 0.72 + bob * 0.55;
+    const hw = Math.min(168, w * 0.145);
 
-    // Gentle living ocean idle animation (matches Side Scale view!)
-    const bobY = Math.sin(t * 1.9) * 5.5 + Math.cos(t * 1.1) * 2.2;
-    const swayX = Math.sin(t * 1.05) * 9.5;
-    const roll = Math.sin(t * 0.85) * 0.0085;
-    const overscan = 1.055 + fineHeightZoom;
+    ctx.save();
+    // Luminous seafoam rail spray breaking around the front rails
+    this.drawSoftWash(ctx, bx - hw * 0.58, h * 0.90 + bob * 0.4, hw * 0.65, 22, -0.35, "240, 253, 253", 0.46);
+    this.drawSoftWash(ctx, bx + hw * 0.62, h * 0.91 + bob * 0.4, hw * 0.58, 18, 0.30, "236, 252, 252", 0.42);
+    this.drawSoftWash(ctx, noseX, h * 0.86 + bob * 0.4, hw * 0.72, 16, 0, "118, 230, 148", 0.24);
 
-    // Underpaint deep navy/teal fallback while plates load
-    this.drawBlendedSky(ctx, w, h, t);
+    // Subtle water shadow cast forward by the board
+    ctx.fillStyle = "rgba(5, 20, 32, 0.34)";
+    ctx.beginPath();
+    ctx.moveTo(bx - hw - 10, h + 30);
+    ctx.quadraticCurveTo(noseX - hw * 0.45, h * 0.79 + bob * 0.4, noseX + 6, noseY + 8);
+    ctx.quadraticCurveTo(noseX + hw * 0.52, h * 0.79 + bob * 0.4, bx + hw + 14, h + 30);
+    ctx.closePath();
+    ctx.fill();
 
-    // 2. Render smoothly crossfaded Option A painted plates with live ocean motion
-    if (pLow.loaded && pLow.img) {
-      ctx.save();
-      ctx.globalAlpha = 1;
-      this.drawCoverImage(ctx, pLow.img, w, h, overscan, swayX, bobY + stanceShiftY, roll);
-      ctx.restore();
-    }
-    if (highIdx !== lowIdx && blend > 0.01 && pHigh.loaded && pHigh.img) {
-      ctx.save();
-      ctx.globalAlpha = blend;
-      this.drawCoverImage(ctx, pHigh.img, w, h, overscan, swayX, bobY + stanceShiftY, roll);
-      ctx.restore();
-    }
+    // Board deck body with smooth concave shading
+    const bGrad = ctx.createLinearGradient(bx - hw, h, noseX + hw * 0.4, noseY);
+    bGrad.addColorStop(0, "#b8d4dc");
+    bGrad.addColorStop(0.45, "#f0f9fa");
+    bGrad.addColorStop(0.85, "#dceff2");
+    bGrad.addColorStop(1, "#f7fcfd");
 
-    // 3. Live Animated Atmospheric Layers (makes the painting genuinely breathe!)
-    const lipY = Math.max(h * 0.05, Math.min(h * 0.68, baseLipFrac * h + bobY * 0.7 + stanceShiftY * 0.5));
-    const horizonY = Math.max(h * 0.36, Math.min(h * 0.68, horizonFrac * h + bobY * 0.55 + stanceShiftY));
+    ctx.beginPath();
+    ctx.moveTo(bx - hw, h + 32);
+    ctx.quadraticCurveTo(noseX - hw * 0.48, h * 0.785 + bob * 0.45, noseX, noseY);
+    ctx.quadraticCurveTo(noseX + hw * 0.48, h * 0.785 + bob * 0.45, bx + hw, h + 32);
+    ctx.closePath();
+    ctx.fillStyle = bGrad;
+    ctx.fill();
 
-    // Pulsing backlit mint glow inside the translucent breaking pocket
-    const glowPulse = 0.14 + Math.sin(t * 2.1) * 0.06;
-    this.drawSoftWash(
-      ctx,
-      w * 0.31 + swayX * 0.8,
-      (lipY + horizonY) * 0.56 + h * 0.06,
-      w * (0.14 + Math.min(0.14, H * 0.012)),
-      h * (0.11 + Math.min(0.1, H * 0.009)),
-      -0.18,
-      "118, 230, 148",
-      glowPulse
-    );
+    ctx.save();
+    ctx.clip();
+    // Signature mint nose paint accent (#76E694)
+    const noseGrad = ctx.createLinearGradient(0, noseY, 0, noseY + 72);
+    noseGrad.addColorStop(0, "#76E694");
+    noseGrad.addColorStop(0.75, "rgba(118, 230, 148, 0.72)");
+    noseGrad.addColorStop(1, "rgba(118, 230, 148, 0)");
+    ctx.fillStyle = noseGrad;
+    ctx.fillRect(bx - hw, noseY - 10, hw * 2.2, 82);
 
-    // Drifting offshore mist & sparkling sea-spray lifting softly off the curling lip
-    const spraySpeed = isOffshore ? 1.35 : 0.85;
-    for (let i = 0; i < this.sprayParticles.length; i++) {
-      const sp = this.sprayParticles[i];
-      const life = (t * sp.speed * spraySpeed + sp.phase) % 1;
-      const fade = Math.sin(life * Math.PI);
-      const sx = w * (0.14 + sp.u * 0.36) + life * sp.driftX * (isOffshore ? 1.25 : 0.5) + swayX * 0.6;
-      const sy = lipY + h * 0.04 - life * sp.riseY + Math.sin(t * 2 + i) * 4;
-      this.drawSoftWash(
-        ctx,
-        sx,
-        sy,
-        sp.size * (0.8 + life * 0.9),
-        sp.size * 0.58 * (0.8 + life * 0.6),
-        -0.28,
-        i % 3 === 0 ? "186, 248, 224" : "240, 252, 253",
-        sp.alpha * fade * (H >= 3 ? 1 : 0.5)
-      );
-    }
+    // Classic center wooden stringer
+    ctx.strokeStyle = "rgba(59, 142, 160, 0.65)";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(noseX, noseY);
+    ctx.lineTo(bx, h + 32);
+    ctx.stroke();
 
-    // Animated golden moonlight ripples shimmering gently across the right ocean channel
-    const moonColX = w * (H >= 11 ? 0.78 : 0.79);
-    for (let i = 0; i < 12; i++) {
-      const ry = horizonY + 14 + i * ((h - horizonY - 24) / 12);
-      if (ry > h - 10) break;
-      const shimmer = 0.5 + 0.5 * Math.sin(t * 2.4 + i * 1.9);
-      const rx = moonColX + Math.sin(t * 1.7 + i * 1.3) * (14 + i * 2.2) + swayX * 0.5;
-      this.drawSoftWash(ctx, rx, ry, 24 + i * 4.5, 3.8 + i * 0.3, 0, "255, 232, 152", 0.08 + shimmer * 0.14);
-    }
+    // Soft moonlit highlight glint along right rail
+    this.drawSoftWash(ctx, noseX + hw * 0.34, h * 0.85 + bob * 0.4, 24, 68, 0.28, "255, 240, 185", 0.28);
+    ctx.restore();
 
-    // Subtle twinkling sky stars pulsing above the horizon
-    for (let i = 0; i < 12; i++) {
-      const st = this.stars[i];
-      if (!st || st.y > Math.min(lipY, horizonY) - 18) continue;
-      const tw = 0.4 + 0.6 * Math.sin(t * 2.2 + st.phase);
-      this.drawSoftWash(ctx, st.x + swayX * 0.25, st.y + bobY * 0.25, 5.5, 5.5, 0, "255, 246, 200", 0.28 * tw);
-    }
+    ctx.strokeStyle = "rgba(11, 42, 48, 0.48)";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.restore();
 
-    // 4. Crisp Dynamic Calibrated HUD Guides (unclipped, live for every height!)
+    // 2. Crisp unclipped dynamic HUD markers matching exact shader eye/wave geometry
     if (this.state.showRuler) {
+      const horizonY = h * 0.505 + bob * 0.5;
+      // Map lip marker vertically in exact proportion to H relative to eyeFt
+      const fovScale = h * 0.056;
+      const lipY = Math.max(92, Math.min(h * 0.68, horizonY - (H - eyeFt) * fovScale));
+
       ctx.save();
       ctx.shadowColor = "rgba(6, 16, 34, 0.9)";
       ctx.shadowBlur = 10;
@@ -849,34 +770,30 @@ export class WavePovRenderer {
         : `5'7" EYE LINE · ${this.fmtHt(eyeFt)}`;
       ctx.fillText(eyeLabel, w - 34, horizonY - 12);
 
-      // Luminous mint vertical height ruler & wave lip marker tracking exact H
-      const rulerX = Math.max(58, w * 0.21);
-      const bottomY = Math.min(h - 92, Math.max(horizonY + 26, h * 0.56));
-      const drawTopY = Math.max(88, Math.min(bottomY - 16, lipY));
+      // Luminous mint vertical height ruler & wave lip marker
+      const rulerX = Math.max(64, w * 0.19);
+      const bottomY = Math.min(h - 94, Math.max(horizonY + 28, h * 0.58));
+      const topY = Math.min(bottomY - 14, lipY);
 
       ctx.strokeStyle = "rgba(118, 230, 148, 0.85)";
       ctx.lineWidth = 1.8;
       ctx.beginPath();
-      ctx.moveTo(rulerX, drawTopY);
+      ctx.moveTo(rulerX, topY);
       ctx.lineTo(rulerX, bottomY);
       ctx.stroke();
 
-      // Clean tick marks along the vertical gauge
-      const ticks = 4;
-      for (let i = 0; i <= ticks; i++) {
-        const ty = drawTopY + (i / ticks) * (bottomY - drawTopY);
+      for (let i = 0; i <= 4; i++) {
+        const ty = topY + (i / 4) * (bottomY - topY);
         ctx.beginPath();
         ctx.moveTo(rulerX - 5, ty);
         ctx.lineTo(rulerX + 5, ty);
         ctx.stroke();
       }
 
-      // Mint crest callout placed safely clear of screen edges & HUD controls
       ctx.textAlign = "right";
       ctx.fillStyle = "#76E694";
       ctx.font = "800 13px 'Futura', 'Avenir Next', sans-serif";
-      const callY = Math.max(104, Math.min(h - 104, drawTopY + 12));
-      ctx.fillText(`WAVE LIP · ${this.fmtHt(H)}`, rulerX - 12, callY);
+      ctx.fillText(`WAVE LIP · ${this.fmtHt(H)}`, rulerX - 12, Math.max(106, topY + 12));
       ctx.restore();
     }
   }
