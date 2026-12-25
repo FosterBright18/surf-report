@@ -651,141 +651,262 @@ export class WavePovRenderer {
   }
 
   /**
-   * FIRST-PERSON POV VIEW: Smoothly blended moonlit wave wall across the board nose.
+   * FIRST-PERSON POCKET VIEW: Tucked inside the pocket of a breaking wave
+   * looking down the line toward the open shoulder & horizon.
+   * Accurately scales the curling wave wall against your 5'7" eye level.
    */
   drawPovView(ctx, w, h, t) {
     const H = Math.max(1, Math.min(16, this.state.waveHeightFt));
     const eyeFt = this.state.stance === "crouched" ? 4.45 : 5.25;
-    const bob = Math.sin(t * 2.0) * 4.0;
-    const sway = Math.sin(t * 1.1) * 6.5;
+    const period = Math.max(5, Math.min(20, this.state.periodS));
+    const isOffshore = this.state.windLabel === "Offshore";
+    const bob = Math.sin(t * 2.0) * 3.5;
+    const sway = Math.sin(t * 1.1) * 6.0;
 
+    // 1. Untouched blended moonlit Starry Night sky
     this.drawBlendedSky(ctx, w, h, t);
 
-    const pxPerFt = Math.max(24, Math.min(h * 0.088, (h * 0.56) / Math.max(6.2, H * 0.85)));
-    const horizonY = h * 0.52 + bob;
-    const rawCrestY = horizonY - (H - eyeFt) * pxPerFt;
-    const crestY = Math.max(h * 0.08, Math.min(h * 0.78, rawCrestY));
+    // 2. Vertical perspective scale (horizon = your eye level!)
+    // Zoom smoothly on big waves so even 14–16 ft barrels fit dramatically with sky visible.
+    const pxPerFt = Math.max(26, Math.min(h * 0.088, (h * 0.44) / Math.max(5.0, H * 0.85)));
+    const horizonY = h * 0.54 + bob;
+    const troughY = horizonY + eyeFt * pxPerFt * 0.52;
+    const wallTopY = Math.max(h * 0.075, horizonY - (H - eyeFt) * pxPerFt);
 
+    // Steepness & arching barrel reach driven by height + swell period
+    const steep = Math.max(0.3, Math.min(1.0, (period - 5) / 11 + H * 0.03));
+    const archReach = H <= 2.5 ? w * 0.08 : Math.min(w * 0.54, w * (0.14 + Math.max(0, H - 2.5) * 0.042 * (0.7 + steep * 0.5)));
+
+    // 3. Open ocean horizon beyond the peeling shoulder (right side)
     const farGrad = ctx.createLinearGradient(0, horizonY, 0, h);
     farGrad.addColorStop(0, "#1c5875");
+    farGrad.addColorStop(0.5, "#113d57");
     farGrad.addColorStop(1, "#092130");
     ctx.fillStyle = farGrad;
     ctx.fillRect(0, horizonY, w, h - horizonY);
 
+    // Soft moon reflection dancing on the open shoulder ocean
+    for (let i = 0; i < 14; i++) {
+      const ry = horizonY + 8 + i * 11;
+      if (ry > h) break;
+      const rx = w * 0.84 + Math.sin(t * 1.8 + i * 1.4) * (16 + i * 2);
+      this.drawSoftWash(ctx, rx, ry, 28 + i * 5.5, 4.5, 0, "250, 224, 124", 0.22 - i * 0.01);
+    }
+
+    // Distant rolling shoulder vanishing point on the right
+    const vpX = w * 0.90;
+    const vpY = horizonY + 4;
+
+    // 4. Main concave breaking wave face rising up the LEFT side and peeling right
+    // Crest curve helper: x=0 (left next to you) -> x=vpX (open shoulder at horizon)
+    const crestYAt = (x) => {
+      const u = Math.max(0, Math.min(1, x / vpX));
+      const drop = Math.pow(u, 0.72);
+      return wallTopY + (vpY - wallTopY) * drop + Math.sin(u * 9 + t * 1.8) * 2.5;
+    };
+
     ctx.save();
     ctx.beginPath();
-    ctx.moveTo(-40, h + 40);
-    ctx.lineTo(-40, crestY + h * 0.08);
-    for (let x = -40; x <= w + 40; x += 20) {
-      const nx = x / w;
-      const shoulder = Math.pow(Math.max(0, (nx - 0.1) / 0.92), 1.4) * (h * 0.42 + (eyeFt - H) * pxPerFt * -0.2);
-      const y = Math.min(horizonY + 34, crestY + shoulder + Math.sin(nx * 10 + t * 1.8) * 3.0);
+    ctx.moveTo(-20, h + 20);
+    ctx.lineTo(-20, wallTopY - 8);
+    // Peeling wave crest descending diagonally from left peak to open shoulder
+    for (let x = 0; x <= w + 20; x += 18) {
+      const y = x <= vpX ? crestYAt(x) : vpY + Math.sin(x * 0.015 + t) * 2;
       ctx.lineTo(x, y);
     }
-    ctx.lineTo(w + 40, h + 40);
+    ctx.lineTo(w + 20, h + 20);
     ctx.closePath();
 
-    const wg = ctx.createLinearGradient(0, crestY, 0, h);
-    wg.addColorStop(0, "#76E694");
-    wg.addColorStop(0.22, "#3B8EA0");
-    wg.addColorStop(0.68, "#144963");
-    wg.addColorStop(1, "#092130");
+    const wg = ctx.createLinearGradient(0, wallTopY, w * 0.65, h);
+    wg.addColorStop(0, "#76E694"); // Luminous backlit lip window
+    wg.addColorStop(0.22, "#45b2a6");
+    wg.addColorStop(0.46, "#3B8EA0");
+    wg.addColorStop(0.76, "#134763");
+    wg.addColorStop(1, "#081f2e");
     ctx.fillStyle = wg;
     ctx.fill();
     ctx.clip();
 
-    // Silky blended speed washes rushing smoothly along the wave face
-    for (let i = 0; i < 16; i++) {
-      const frac = i / 15;
-      const sy = crestY + 18 + frac * (h - crestY);
-      const drift = ((t * (75 + i * 11)) % (w + 260)) - 130;
-      const rgb = frac < 0.25 ? "118, 230, 148" : frac < 0.6 ? "214, 248, 250" : "59, 142, 160";
-      this.drawSoftWash(ctx, drift, sy, 140 + frac * 110, 14 + frac * 18, -0.06, rgb, 0.16);
+    // Deep hollow concave shadow curving inside the pocket on the left
+    this.drawSoftWash(ctx, w * 0.14, (wallTopY + troughY) * 0.56, w * 0.28, Math.max(90, (troughY - wallTopY) * 0.55), 0.18, "7, 26, 44", 0.56);
+
+    // Bright translucent mint backlit window near the upper curling lip
+    this.drawSoftWash(ctx, w * 0.26, wallTopY + Math.max(48, (troughY - wallTopY) * 0.24), w * 0.34, Math.max(55, (troughY - wallTopY) * 0.26), 0.26, "118, 230, 148", 0.52);
+
+    // Perspective water ribs converging smoothly toward the vanishing point (creates true 3D pocket speed!)
+    for (let i = 0; i < 12; i++) {
+      const f = i / 11;
+      const startX = -20;
+      const startY = wallTopY + 14 + f * (h - wallTopY);
+      const midX = w * (0.28 + f * 0.14);
+      const midY = wallTopY + 26 + f * (h - wallTopY) * 0.84 + Math.sin(t * 2.2 + i) * 6;
+      const grad = ctx.createLinearGradient(startX, startY, vpX, vpY + f * 120);
+      grad.addColorStop(0, "rgba(255,255,255,0)");
+      grad.addColorStop(0.35, i % 2 === 0 ? "rgba(118,230,148,0.18)" : "rgba(220,250,252,0.15)");
+      grad.addColorStop(1, "rgba(255,255,255,0)");
+      ctx.strokeStyle = grad;
+      ctx.lineWidth = 10 + f * 14;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(startX, startY);
+      ctx.quadraticCurveTo(midX, midY, vpX + 40, vpY + f * 180);
+      ctx.stroke();
     }
 
-    // Moonlit shimmer band blending across the face
-    this.drawSoftWash(ctx, w * 0.72, crestY + 95, 220, 110, 0.2, "250, 224, 124", 0.12);
+    // Soft speed washes rushing past the foreground bottom edge
+    for (let i = 0; i < 9; i++) {
+      const fy = horizonY + 45 + i * ((h - horizonY - 25) / 9);
+      const drift = ((t * (120 + i * 16)) % (w + 260)) - 130;
+      this.drawSoftWash(ctx, w - drift, fy, 110 + i * 18, 10 + i * 1.6, -0.14, i % 2 === 0 ? "225, 250, 252" : "118, 230, 148", 0.14);
+    }
     ctx.restore();
 
-    // Soft feathered foam mist along the peeling crest
-    for (let x = -20; x <= w * 0.65; x += 28) {
-      const nx = Math.max(0, x / w);
-      const shoulder = Math.pow(Math.max(0, (nx - 0.1) / 0.92), 1.4) * (h * 0.42 + (eyeFt - H) * pxPerFt * -0.2);
-      const ly = Math.min(horizonY + 32, crestY + shoulder + Math.sin(nx * 10 + t * 1.8) * 3.0);
-      this.drawSoftWash(ctx, x, ly + 2, 34, 14, -0.22, "242, 252, 252", 0.34);
+    // 5. Arching curling lip / overhead barrel hood throwing forward from the left!
+    const lipThickness = Math.max(22, Math.min(110, 18 + H * 6.2));
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(-20, wallTopY - 12);
+    ctx.bezierCurveTo(
+      archReach * 0.42, wallTopY - lipThickness * 0.42,
+      archReach * 0.88, wallTopY + lipThickness * 0.08,
+      archReach, wallTopY + lipThickness * (H >= 5.5 ? 1.15 : 0.65) + Math.sin(t * 2.3) * 4
+    );
+    ctx.bezierCurveTo(
+      archReach * 0.72, wallTopY + lipThickness * (H >= 5.5 ? 0.62 : 0.48),
+      archReach * 0.34, wallTopY + lipThickness * 0.32,
+      -20, wallTopY + lipThickness * 0.92
+    );
+    ctx.closePath();
+
+    const lipGrad = ctx.createLinearGradient(0, wallTopY - 20, archReach, wallTopY + lipThickness);
+    lipGrad.addColorStop(0, "#195c73");
+    lipGrad.addColorStop(0.55, "#3B8EA0");
+    lipGrad.addColorStop(0.88, "#76E694");
+    lipGrad.addColorStop(1, "rgba(240, 253, 252, 0.92)");
+    ctx.fillStyle = lipGrad;
+    ctx.globalAlpha = H >= 2.2 ? 0.92 : 0.55;
+    ctx.fill();
+    ctx.restore();
+
+    // 6. Crashing whitewater foam ball exploding in the left pocket & feathered lip line
+    const foamBreakEnd = Math.min(w * 0.72, Math.max(archReach * 1.18, w * 0.42));
+    for (let x = -10; x <= foamBreakEnd; x += 26) {
+      const f = Math.max(0, Math.min(1, x / foamBreakEnd));
+      const cy = x <= archReach ? wallTopY + lipThickness * (0.55 + f * 0.32) : crestYAt(x);
+      const r = (1 - f * 0.58) * (20 + H * 2.6);
+      const jitter = Math.sin(t * 3.2 + x * 0.05) * 4;
+      this.drawSoftWash(ctx, x, cy + jitter, r * 1.35, r * 0.85, -0.2 + f * 0.35, "244, 253, 253", 0.42 * (1 - f * 0.35));
     }
 
-    // Clean eye-level horizon & lip guides
+    // Churning whitewater boil in lower-left corner behind the surfer
+    for (let i = 0; i < 8; i++) {
+      const fx = i * (w * 0.045) - 10 + Math.sin(t * 2.8 + i) * 8;
+      const fy = h * 0.56 + (i % 4) * 52 + (H > 6 ? -20 : 20);
+      this.drawSoftWash(ctx, fx, fy, 46 + (i % 3) * 24, 26 + (i % 2) * 14, 0.2, "240, 252, 252", 0.38);
+    }
+
+    // Offshore wispy mist spray peeling off the top crest
+    if (isOffshore || H >= 4.5) {
+      const count = isOffshore ? 12 : 6;
+      for (let i = 0; i < count; i++) {
+        const cycle = (t * 0.58 + i / count) % 1;
+        const sx = archReach * (0.25 + (i % 4) * 0.2) - cycle * (isOffshore ? 48 : 20);
+        const sy = wallTopY - Math.sin(cycle * Math.PI) * (isOffshore ? 34 : 18);
+        this.drawSoftWash(ctx, sx, sy, 22 + cycle * 24, 12 + cycle * 12, -0.35, "238, 250, 252", (1 - cycle) * 0.28);
+      }
+    }
+
+    // 7. Clean, unclipped scale reference lines showing EXACT wave height vs 5'7" eye line
+    if (this.state.showRuler) {
+      ctx.save();
+      ctx.shadowColor = "rgba(6, 16, 34, 0.88)";
+      ctx.shadowBlur = 10;
+      ctx.font = "700 12px 'Futura', 'Avenir Next', sans-serif";
+
+      // Golden dashed eye-level horizon line
+      ctx.setLineDash([6, 6]);
+      ctx.strokeStyle = "rgba(249, 214, 92, 0.72)";
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(w * 0.54, horizonY);
+      ctx.lineTo(w - 32, horizonY);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.textAlign = "right";
+      ctx.fillStyle = "#f9d65c";
+      const eyeLabel = this.state.stance === "crouched"
+        ? `CROUCHED EYE LINE · ${this.fmtHt(eyeFt)}`
+        : `5'7" EYE LINE · ${this.fmtHt(eyeFt)}`;
+      ctx.fillText(eyeLabel, w - 34, horizonY - 12);
+
+      // Luminous mint vertical height marker right next to the crest lip
+      const markerX = Math.max(46, Math.min(w * 0.52, archReach + 32));
+      const labelY = Math.max(96, wallTopY - 14);
+      ctx.strokeStyle = "rgba(118, 230, 148, 0.85)";
+      ctx.lineWidth = 1.8;
+      ctx.setLineDash([5, 5]);
+      ctx.beginPath();
+      ctx.moveTo(markerX, wallTopY);
+      ctx.lineTo(markerX, Math.min(h - 90, troughY));
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Small top tick cap at crest level
+      ctx.beginPath();
+      ctx.moveTo(markerX - 10, wallTopY);
+      ctx.lineTo(markerX + 10, wallTopY);
+      ctx.stroke();
+
+      ctx.textAlign = "left";
+      ctx.fillStyle = "#76E694";
+      ctx.font = "800 13px 'Futura', 'Avenir Next', sans-serif";
+      ctx.fillText(`WAVE LIP · ${this.fmtHt(H)}`, markerX + 14, labelY + 12);
+      ctx.restore();
+    }
+
+    // 8. Foreground surfboard nose angled diagonally down-the-line into the open pocket
+    const bx = w * 0.48 + sway;
+    const noseX = bx + w * 0.14;
+    const noseY = h * 0.72 + bob * 0.5;
+    const hw = Math.min(185, w * 0.165);
+
     ctx.save();
-    ctx.shadowColor = "rgba(6, 16, 34, 0.82)";
-    ctx.shadowBlur = 10;
-    ctx.font = "700 12px 'Futura', 'Avenir Next', sans-serif";
+    // Soft spray kicking out from the inside left rail carving the face
+    this.drawSoftWash(ctx, bx + hw * 0.12, h * 0.85, hw * 0.9, 28, -0.35, "242, 253, 253", 0.38);
+    this.drawSoftWash(ctx, noseX - 10, h * 0.82, hw * 0.55, 18, -0.2, "118, 230, 148", 0.25);
 
-    ctx.setLineDash([6, 6]);
-    ctx.strokeStyle = "rgba(249, 214, 92, 0.65)";
-    ctx.lineWidth = 1.4;
-    ctx.beginPath();
-    ctx.moveTo(28, horizonY);
-    ctx.lineTo(w - 28, horizonY);
-    ctx.stroke();
-
-    ctx.textAlign = "right";
-    ctx.fillStyle = "#f9d65c";
-    ctx.fillText(`YOUR EYE LINE · ${this.fmtHt(eyeFt)}`, w - 34, horizonY - 12);
-
-    ctx.strokeStyle = "#76E694";
-    ctx.lineWidth = 1.6;
-    ctx.beginPath();
-    ctx.moveTo(28, crestY);
-    ctx.lineTo(190, crestY);
-    ctx.stroke();
-    ctx.setLineDash([]);
-
-    ctx.textAlign = "left";
-    ctx.fillStyle = "#76E694";
-    ctx.fillText(`WAVE LIP · ${this.fmtHt(H)}`, 32, Math.max(88, crestY - 12));
-    ctx.restore();
-
-    // Smoothly shaded foreground surfboard nose
-    const bx = w * 0.5 + sway;
-    const noseX = bx + w * 0.05;
-    const noseY = h * 0.72 + bob * 0.45;
-    const hw = Math.min(180, w * 0.16);
-
-    ctx.save();
-    this.drawSoftWash(ctx, noseX, h * 0.88, hw * 1.1, 34, 0, "240, 252, 252", 0.3);
-
-    const bGrad = ctx.createLinearGradient(bx - hw, noseY, bx + hw, h);
-    bGrad.addColorStop(0, "#d8ecef");
-    bGrad.addColorStop(0.5, "#f5fbfc");
-    bGrad.addColorStop(1, "#c4dfe4");
+    const bGrad = ctx.createLinearGradient(bx - hw, h, noseX, noseY);
+    bGrad.addColorStop(0, "#c8e0e6");
+    bGrad.addColorStop(0.55, "#f5fbfc");
+    bGrad.addColorStop(1, "#e8f8f3");
 
     ctx.beginPath();
-    ctx.moveTo(bx - hw, h + 30);
-    ctx.quadraticCurveTo(noseX - hw * 0.45, h * 0.79, noseX, noseY);
-    ctx.quadraticCurveTo(noseX + hw * 0.45, h * 0.79, bx + hw, h + 30);
+    ctx.moveTo(bx - hw * 0.92, h + 30);
+    ctx.quadraticCurveTo(bx - hw * 0.18, h * 0.77, noseX, noseY);
+    ctx.quadraticCurveTo(bx + hw * 0.78, h * 0.82, bx + hw * 0.65, h + 30);
     ctx.closePath();
     ctx.fillStyle = bGrad;
     ctx.fill();
 
     ctx.save();
     ctx.clip();
-    const noseGrad = ctx.createLinearGradient(0, noseY, 0, noseY + 78);
+    const noseGrad = ctx.createLinearGradient(noseX - 60, noseY, noseX + 10, noseY + 95);
     noseGrad.addColorStop(0, "#76E694");
-    noseGrad.addColorStop(0.85, "rgba(118, 230, 148, 0.7)");
+    noseGrad.addColorStop(0.75, "rgba(118, 230, 148, 0.75)");
     noseGrad.addColorStop(1, "rgba(118, 230, 148, 0)");
     ctx.fillStyle = noseGrad;
-    ctx.fillRect(bx - hw, noseY - 10, hw * 2, 92);
+    ctx.fillRect(bx - hw, noseY - 12, hw * 3, 110);
 
     ctx.strokeStyle = "rgba(59, 142, 160, 0.55)";
     ctx.lineWidth = 3;
     ctx.beginPath();
     ctx.moveTo(noseX, noseY);
-    ctx.lineTo(bx, h + 30);
+    ctx.lineTo(bx - hw * 0.16, h + 30);
     ctx.stroke();
     ctx.restore();
 
-    ctx.strokeStyle = "rgba(11, 42, 48, 0.45)";
+    ctx.strokeStyle = "rgba(11, 42, 48, 0.42)";
     ctx.lineWidth = 2;
     ctx.stroke();
     ctx.restore();

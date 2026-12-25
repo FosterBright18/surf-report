@@ -3,7 +3,7 @@ import { MarineApiClient } from "./marineApiClient.js?v=tidefix1";
 import { SurfAnalyticsEngine } from "./surfAnalyticsEngine.js?v=tidefix1";
 import { ChartRenderer } from "./chartRenderer.js";
 import { SurfCamsData } from "./surfCamsData.js";
-import { WavePovRenderer } from "./wavePovRenderer.js?v=starry3";
+import { WavePovRenderer } from "./wavePovRenderer.js?v=pocket1";
 
 /**
  * Orchestrates spot selection, unit toggling, instant 0ms chart rendering,
@@ -124,7 +124,6 @@ export class AppController {
 
     // Fullscreen Starry Night 2D 5'7" Surfer Wave Visualizer
     const overlay = document.getElementById("wavePovOverlay");
-    const hintEl = document.getElementById("povCameraHint");
 
     const openPov = () => {
       this.povOverrideFt = null;
@@ -160,16 +159,11 @@ export class AppController {
     });
 
     const modeButtons = document.querySelectorAll("[data-pov-mode]");
-    const modeHints = {
-      side: "Hand-painted impasto scale · Live conditions",
-      pov: "Looking from eye height on your board"
-    };
     modeButtons.forEach((btn) => {
       btn.addEventListener("click", () => {
         const mode = btn.dataset.povMode;
         modeButtons.forEach((b) => b.classList.remove("active"));
         btn.classList.add("active");
-        hintEl.textContent = modeHints[mode] || "";
         this.povRenderer.updateState({ viewMode: mode });
       });
     });
