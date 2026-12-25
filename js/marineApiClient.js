@@ -12,7 +12,7 @@ export class MarineApiClient {
    * or an instant oceanographic baseline so charts render on frame 1.
    */
   static getInstantBundle(spot, forceRefresh = false) {
-    const cacheKey = `swell_v4_${spot.id}`;
+    const cacheKey = `swell_v5_${spot.id}`;
     if (!forceRefresh) {
       try {
         const raw = localStorage.getItem(cacheKey);
@@ -39,7 +39,7 @@ export class MarineApiClient {
    * Fetches fresh live telemetry from Open-Meteo Marine, Open-Meteo Weather, and NOAA CO-OPS.
    */
   static async fetchSpotBundle(spot, forceRefresh = false) {
-    const cacheKey = `swell_v4_${spot.id}`;
+    const cacheKey = `swell_v5_${spot.id}`;
     if (!forceRefresh) {
       try {
         const raw = localStorage.getItem(cacheKey);
@@ -62,8 +62,8 @@ export class MarineApiClient {
       `&hourly=temperature_2m,apparent_temperature,precipitation_probability,weather_code,cloud_cover,wind_speed_10m,wind_direction_10m,wind_gusts_10m,uv_index` +
       `&daily=sunrise,sunset&timezone=auto&forecast_days=7`;
 
-    const todayStr = MarineApiClient.formatYMD(new Date());
-    const endStr = MarineApiClient.formatYMD(new Date(Date.now() + 48 * 3600 * 1000));
+    const todayStr = MarineApiClient.formatYMD(new Date(Date.now() - 24 * 3600 * 1000));
+    const endStr = MarineApiClient.formatYMD(new Date(Date.now() + 8 * 24 * 3600 * 1000));
 
     const noaaTideUrl =
       `https://api.tidesandcurrents.noaa.gov/api/prod/datagetter?begin_date=${todayStr}&end_date=${endStr}` +
@@ -172,11 +172,11 @@ export class MarineApiClient {
     const phaseSeed = (spot.id.charCodeAt(3) % 6) * 3600 * 1000;
     const lunarHalfPeriodMs = 6.21 * 3600 * 1000;
     const list = [];
-    for (let i = -1; i < 9; i++) {
-      const isHigh = i % 2 === 0;
+    for (let i = -4; i < 36; i++) {
+      const isHigh = Math.abs(i) % 2 === 0;
       list.push({
         time: baseMs + phaseSeed + i * lunarHalfPeriodMs,
-        heightFt: isHigh ? 4.1 + (i % 3) * 0.3 : 0.4 - (i % 2) * 0.3,
+        heightFt: isHigh ? 4.1 + (Math.abs(i) % 3) * 0.3 : 0.4 - (Math.abs(i) % 2) * 0.3,
         type: isHigh ? "H" : "L"
       });
     }

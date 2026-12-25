@@ -28,8 +28,8 @@ export class SurfAnalyticsEngine {
       return { heightFt: 2.2, shortNext: "Mid Tide", stage: "Mid" };
     }
 
-    let prev = hiloList[0];
-    let next = hiloList[hiloList.length - 1];
+    let prev = null;
+    let next = null;
 
     for (let i = 0; i < hiloList.length - 1; i++) {
       if (timestampMs >= hiloList[i].time && timestampMs <= hiloList[i + 1].time) {
@@ -39,15 +39,42 @@ export class SurfAnalyticsEngine {
       }
     }
 
-    const span = Math.max(1, next.time - prev.time);
-    const frac = Math.max(0, Math.min(1, (timestampMs - prev.time) / span));
-    const mu = (1 - Math.cos(frac * Math.PI)) / 2;
-    const heightFt = prev.heightFt * (1 - mu) + next.heightFt * mu;
+    let heightFt;
+    let isRising;
+    let nextLabelType;
+    let nextTimeMs;
 
-    const isRising = next.type === "H";
-    const nextTime = new Date(next.time).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    if (prev && next) {
+      const span = Math.max(1, next.time - prev.time);
+      const frac = Math.max(0, Math.min(1, (timestampMs - prev.time) / span));
+      const mu = (1 - Math.cos(frac * Math.PI)) / 2;
+      heightFt = prev.heightFt * (1 - mu) + next.heightFt * mu;
+      isRising = next.type === "H";
+      nextLabelType = next.type;
+      nextTimeMs = next.time;
+    } else {
+      // Smoothly extrapolate using semi-diurnal M2 lunar half-period (6.21 hr)
+      // so the curve never goes flat even past the end of fetched NOAA data.
+      const halfPeriodMs = 6.21 * 3600 * 1000;
+      const anchor = timestampMs < hiloList[0].time ? hiloList[0] : hiloList[hiloList.length - 1];
+      const steps = (timestampMs - anchor.time) / halfPeriodMs;
+      const anchorIsHigh = anchor.type === "H";
+      const avgHigh = hiloList.filter(h => h.type === "H").reduce((s, h) => s + h.heightFt, 0) / Math.max(1, hiloList.filter(h => h.type === "H").length);
+      const avgLow = hiloList.filter(h => h.type === "L").reduce((s, h) => s + h.heightFt, 0) / Math.max(1, hiloList.filter(h => h.type === "L").length);
+      const mid = (avgHigh + avgLow) / 2;
+      const amp = (avgHigh - avgLow) / 2;
+      const phase = steps * Math.PI + (anchorIsHigh ? 0 : Math.PI);
+      heightFt = mid + Math.cos(phase) * amp;
+      isRising = -Math.sin(phase) >= 0;
+      const nextStepIdx = Math.floor(steps) + 1;
+      const nextIsHigh = anchorIsHigh ? (Math.abs(nextStepIdx) % 2 === 0) : (Math.abs(nextStepIdx) % 2 === 1);
+      nextLabelType = nextIsHigh ? "H" : "L";
+      nextTimeMs = anchor.time + nextStepIdx * halfPeriodMs;
+    }
+
+    const nextTime = new Date(nextTimeMs).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
     const stage = heightFt < 1.4 ? "Low" : heightFt > 3.4 ? "High" : "Mid";
-    const shortNext = `${isRising ? "Rising" : "Dropping"} · ${next.type} @ ${nextTime}`;
+    const shortNext = `${isRising ? "Rising" : "Dropping"} · ${nextLabelType} @ ${nextTime}`;
 
     return { heightFt, shortNext, stage };
   }
