@@ -1,4 +1,4 @@
-import { WaveShaderPov } from "./waveShaderPov.js?v=shader1";
+import { WaveShaderPov } from "./waveShaderPov.js?v=oneside1";
 
 /**
  * Fullscreen wave visualizer:
