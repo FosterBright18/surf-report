@@ -82,12 +82,16 @@ export class WaveShaderPov {
         return v;
       }
 
-      // Exact distance to a 2D line segment (used for the single-sided curling lip arc)
-      float sdSegment(vec2 p, vec2 a, vec2 b) {
-        vec2 pa = p - a;
-        vec2 ba = b - a;
-        float h = clamp(dot(pa, ba) / max(0.0001, dot(ba, ba)), 0.0, 1.0);
-        return length(pa - ba * h);
+      // Analytical smooth distance to a single circular lip arc (zero bumpy seams!)
+      // Arc centered at origin, symmetric around +Y axis, half-aperture sc = vec2(sin(a), cos(a))
+      float sdArc(vec2 p, vec2 sc, float ra, float rb) {
+        p.x = abs(p.x);
+        return ((sc.y * p.x > sc.x * p.y) ? length(p - sc * ra) : abs(length(p) - ra)) - rb;
+      }
+
+      mat2 rot2(float a) {
+        float c = cos(a), s = sin(a);
+        return mat2(c, -s, s, c);
       }
 
       // Smooth minimum for blending trough, ridge, and single-sided curling lip seamlessly
@@ -171,68 +175,54 @@ export class WaveShaderPov {
         float peelAlongZ = 1.0 - smoothstep(-2.0, 34.0, p.z);
         float localH = H * (0.26 + 0.74 * peelAlongZ);
 
-        // Crest drifts gently down the right shoulder along +Z
+        // Crest peels obliquely from left foreground across toward the right horizon
         float periodFac = clamp((uPeriod - 5.5) / 10.5, 0.0, 1.0);
-        float xCrest = mix(-4.8, -2.6, smoothstep(2.0, 13.0, H))
-                     + p.z * 0.18
-                     + sin(p.z * 0.12 - t * 0.42) * 0.32;
+        float xCrest = mix(-5.4, -3.2, smoothstep(2.0, 13.0, H))
+                     + p.z * 0.28
+                     + sin(p.z * 0.11 - t * 0.38) * 0.30;
 
         // 1. Asymmetric skewed trochoidal/Gerstner rolling ridge (strictly single-sided!)
         float u = p.x - xCrest;
         // Steep concave front face on +X side; wide smooth back slope on -X side
-        float faceSteepness = mix(0.25, 1.0, smoothstep(1.5, 10.0, H) * (0.65 + 0.35 * periodFac));
-        float wFront = mix(5.8, 2.35, faceSteepness) + localH * 0.14;
-        float wBack = 14.0 + localH * 1.6;
+        float faceSteepness = mix(0.28, 1.0, smoothstep(1.5, 10.0, H) * (0.62 + 0.38 * periodFac));
+        float wFront = mix(6.2, 2.8, faceSteepness) + localH * 0.18;
+        float wBack = 16.0 + localH * 1.8;
         float wSide = u >= 0.0 ? wFront : wBack;
 
-        // Subtle forward skew shifts the peak crest sharply forward at medium+ heights
-        float skewX = u - sin(clamp(u / max(1.0, wFront), -1.2, 1.2) * 1.3) * (0.35 * faceSteepness);
+        // Subtle forward skew shifts the crest peak naturally forward
+        float skewX = u - sin(clamp(u / max(1.0, wFront), -1.2, 1.2) * 1.25) * (0.42 * faceSteepness);
         float ridgeNorm = exp(-pow(skewX / max(0.8, wSide), 2.0));
-        // Add subtle Gerstner crest sharpening on medium/large waves
-        float ridgeShape = mix(ridgeNorm, pow(ridgeNorm, 1.28), faceSteepness * 0.55);
-        float ridgeY = localH * ridgeShape + ripple * 0.32;
+        float ridgeShape = mix(ridgeNorm, pow(ridgeNorm, 1.24), faceSteepness * 0.5);
+        float ridgeY = localH * ridgeShape + ripple * 0.30;
 
         // True conservative heightfield distance on the rolling ridge (no second wall!)
-        float dRidge = (p.y - ridgeY) * 0.85;
+        float dRidge = (p.y - ridgeY) * 0.82;
 
-        // 2. Single-sided overhanging curling lip arc (0.0 on small 1–3.5 ft waves!)
-        float curlAmt = smoothstep(3.3, 11.5, H) * (0.48 + 0.52 * periodFac) * peelAlongZ;
+        // 2. Seamless single-sided curling lip arc using analytical sdArc (ZERO capsule bumps!)
+        float curlAmt = smoothstep(3.3, 11.5, H) * (0.45 + 0.55 * periodFac) * peelAlongZ;
         float dLip = 1e4;
         float lipArcProx = 0.0;
 
         if (curlAmt > 0.01) {
-          // One-sided arc sweeping rightward (+X) and curving down slightly off the left crest
-          float arcRadius = localH * (0.30 + 0.24 * curlAmt);
-          float arcSpan = mix(0.0, 1.72, curlAmt); // 0 rad (small) -> 0.65 (med) -> 1.72 rad (big overhead arch)
-          vec2 pivot = vec2(xCrest + arcRadius * 0.22, localH - arcRadius * 0.88);
-          float aStart = 1.5708; // Straight up (crest)
-
-          const int SEG_COUNT = 5;
-          vec2 prevPt = pivot + vec2(cos(aStart), sin(aStart)) * arcRadius;
-          for (int i = 1; i <= SEG_COUNT; i++) {
-            float f = float(i) / float(SEG_COUNT);
-            // Slight log-spiral tighten toward the throwing lip tip
-            float rLocal = arcRadius * (1.0 - f * 0.16 * curlAmt);
-            float ang = aStart - f * arcSpan;
-            vec2 nextPt = pivot + vec2(cos(ang), sin(ang)) * rLocal;
-
-            // Taper thickness smoothly from thick shoulder crest to thin translucent lip tip
-            float thick = mix(max(0.55, localH * 0.17), max(0.22, localH * 0.065), f);
-            float segD = sdSegment(p.xy, prevPt, nextPt) - thick;
-            dLip = smin(dLip, segD, 0.35);
-            prevPt = nextPt;
-          }
-
-          lipArcProx = (1.0 - smoothstep(0.0, 1.8, dLip)) * curlAmt;
+          float arcRadius = localH * (0.34 + 0.24 * curlAmt);
+          float halfSpan = mix(0.08, 0.92, curlAmt); // Smooth continuous half-angle
+          vec2 sc = vec2(sin(halfSpan), cos(halfSpan));
+          // Pivot places the arc start right at the wave crest and bends strictly rightward (+X)
+          vec2 pivot = vec2(xCrest + arcRadius * 0.18, localH - arcRadius * 0.92);
+          // Rotate arc center from straight up (+Y) forward toward +X
+          vec2 lp = rot2(halfSpan * 0.88) * (p.xy - pivot);
+          float lipThick = max(0.32, localH * mix(0.14, 0.085, curlAmt));
+          dLip = sdArc(lp, sc, arcRadius, lipThick);
+          lipArcProx = (1.0 - smoothstep(0.0, 2.0, dLip)) * curlAmt;
         }
 
-        // Combine flat ocean floor, skewed asymmetric ridge, and single curling lip arc
-        float dWave = smin(dRidge, dLip, 0.72 + curlAmt * 0.45);
-        float d = smin(dFloor, dWave, 0.95);
+        // Combine flat ocean floor, skewed asymmetric ridge, and seamless curling lip arc
+        float dWave = smin(dRidge, dLip, 0.88 + curlAmt * 0.42);
+        float d = smin(dFloor, dWave, 1.0);
 
         // Subtle organic surface chop displacement
-        float chopDetail = fbm(vec2(p.x * 0.42, p.z * 0.34 - speedZ * 0.52)) - 0.5;
-        d += chopDetail * (0.12 + uChop * 0.38);
+        float chopDetail = fbm(vec2(p.x * 0.40, p.z * 0.32 - speedZ * 0.48)) - 0.5;
+        d += chopDetail * (0.10 + uChop * 0.34);
 
         // Lip / crest hint drives mint backlit glow + lacy fBM whitewater foam
         float crestProx = (1.0 - smoothstep(0.0, max(0.9, localH * 0.42), abs(p.y - localH * 0.94)))
@@ -262,15 +252,16 @@ export class WaveShaderPov {
         float sway = sin(t * 0.95) * 0.16;
         float roll = sin(t * 0.85) * 0.014;
 
-        // Camera positioned in the open pocket to the right of the breaking wall looking down the line (+Z)
-        float camX = 2.0 + sway + smoothstep(6.0, 14.0, uWaveHeight) * 0.9;
-        vec3 ro = vec3(camX, uEyeHeight + bob, 0.0);
+        // Camera positioned in the open pocket to the RIGHT (+X) looking obliquely down the line (+Z)
+        float camX = 3.2 + sway + smoothstep(6.0, 14.0, uWaveHeight) * 1.4;
+        vec3 ro = vec3(camX, uEyeHeight + bob, -1.5);
 
-        // Look slightly down the line with wide open moonlit sky & ocean on the right
-        float lookYaw = mix(-0.14, -0.04, smoothstep(2.0, 12.0, uWaveHeight));
-        vec3 forward = normalize(vec3(lookYaw, -0.025, 1.0));
-        vec3 right = normalize(cross(forward, vec3(0.0, 1.0, 0.0)));
-        vec3 up = cross(right, forward);
+        // Correct right-handed basis: cross(up, forward) points to the RIGHT (+X)!
+        // That places the wave wall on the LEFT and open ocean + crescent moon on the RIGHT.
+        float lookYaw = mix(-0.18, -0.06, smoothstep(2.0, 12.0, uWaveHeight));
+        vec3 forward = normalize(vec3(lookYaw, -0.03, 1.0));
+        vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), forward));
+        vec3 up = cross(forward, right);
 
         // Apply subtle board roll
         float cr = cos(roll), sr = sin(roll);
@@ -308,43 +299,47 @@ export class WaveShaderPov {
           float fresnel = pow(1.0 - max(dot(viewDir, n), 0.0), 3.6);
           float hNorm = clamp(pos.y / max(1.0, uWaveHeight), 0.0, 1.2);
 
-          // Subsurface scattering ("Green Room" backlit glow through thinner curling water!)
-          float backLight = pow(clamp(dot(rd, moonDir) * 0.5 + 0.5, 0.0, 1.0), 2.2);
-          float sss = (0.35 + 0.65 * hNorm) * (0.45 + 0.55 * backLight) * (0.55 + 0.45 * lipHint);
+          // Subsurface scattering ("Green Room" backlit glow — rich emerald, never blown-out white!)
+          float backLight = pow(clamp(dot(rd, moonDir) * 0.5 + 0.5, 0.0, 1.0), 2.4);
+          float sss = (0.28 + 0.72 * hNorm) * (0.35 + 0.65 * backLight) * (0.38 + 0.62 * lipHint);
 
           // Rich brand palette: Deep ocean navy -> App teal #3B8EA0 -> Luminous mint #76E694
-          vec3 cDeep = vec3(0.032, 0.140, 0.215);
-          vec3 cTeal = vec3(0.231, 0.557, 0.627); // #3B8EA0
-          vec3 cMint = vec3(0.463, 0.902, 0.580); // #76E694
+          vec3 cDeep = vec3(0.028, 0.118, 0.195);
+          vec3 cTeal = vec3(0.180, 0.480, 0.560); // Rich #3B8EA0 under moonlight
+          vec3 cMint = vec3(0.420, 0.860, 0.550); // Rich translucent #76E694
 
-          vec3 waterBody = mix(cDeep, cTeal, smoothstep(0.05, 0.65, hNorm + n.y * 0.18));
-          waterBody = mix(waterBody, cMint, clamp(sss * 0.92 + lipHint * 0.42, 0.0, 0.92));
+          vec3 waterBody = mix(cDeep, cTeal, smoothstep(0.08, 0.68, hNorm + n.y * 0.14));
+          waterBody = mix(waterBody, cMint, clamp(sss * 0.58 + lipHint * 0.34, 0.0, 0.76));
+
+          // Subtle directional shading for crisp sculptural depth inside the curling pocket
+          float diff = 0.55 + 0.45 * max(dot(n, normalize(vec3(0.45, 0.75, 0.50))), 0.0);
+          waterBody *= diff;
 
           // Reflect the living moonlit sky across grazing water angles
           vec3 reflDir = reflect(rd, n);
           vec3 skyRefl = renderSky(reflDir, t);
-          col = mix(waterBody, skyRefl, fresnel * 0.58 + 0.06);
+          col = mix(waterBody, skyRefl, fresnel * 0.50 + 0.05);
 
-          // Shimmering golden moonlight specular track across water & face
+          // Controlled moonlit specular glints (no giant white glare blobs!)
           vec3 halfV = normalize(moonDir + viewDir);
-          float spec = pow(max(dot(n, halfV), 0.0), 54.0);
-          float specSoft = pow(max(dot(n, halfV), 0.0), 12.0);
-          col += vec3(1.0, 0.91, 0.62) * (spec * 1.15 + specSoft * 0.18) * (1.0 - uOvercast * 0.6);
+          float spec = pow(max(dot(n, halfV), 0.0), 72.0);
+          float specSoft = pow(max(dot(n, halfV), 0.0), 18.0);
+          col += vec3(1.0, 0.90, 0.62) * (spec * 0.62 + specSoft * 0.08) * (1.0 - uOvercast * 0.6);
 
           // Organic multi-octave fBM whitewater foam strictly on breaking lip & left boil
-          vec2 fUv = vec2(pos.x * 0.62, pos.z * 0.48 - t * 1.55);
-          float fNoise = fbm(fUv * 1.7 + vec2(fbm(fUv * 0.9), 0.0) * 1.4);
-          float breakSide = 1.0 - smoothstep(-3.0, 0.6, pos.x - mix(-3.6, -0.8, smoothstep(3.0, 12.0, uWaveHeight)));
-          float foamLip = lipHint * smoothstep(0.28, 0.72, fNoise + 0.22);
-          float foamBoil = smoothstep(0.56, 0.84, fNoise + breakSide * 0.26 - hNorm * 0.10) * smoothstep(0.0, 0.9, uWaveHeight / 4.2) * (1.0 - smoothstep(2.0, 26.0, pos.z));
-          float foamMask = clamp(foamLip * 1.15 + foamBoil * 0.65, 0.0, 0.94);
+          vec2 fUv = vec2(pos.x * 0.62, pos.z * 0.48 - t * 1.45);
+          float fNoise = fbm(fUv * 1.75 + vec2(fbm(fUv * 0.95), 0.0) * 1.45);
+          float breakSide = 1.0 - smoothstep(-3.4, 0.2, pos.x - mix(-4.2, -1.6, smoothstep(3.0, 12.0, uWaveHeight)));
+          float foamLip = lipHint * smoothstep(0.36, 0.76, fNoise + 0.14);
+          float foamBoil = smoothstep(0.60, 0.88, fNoise + breakSide * 0.24 - hNorm * 0.14) * smoothstep(0.0, 0.9, uWaveHeight / 4.2) * (1.0 - smoothstep(2.0, 26.0, pos.z));
+          float foamMask = clamp(foamLip * 0.92 + foamBoil * 0.52, 0.0, 0.84);
 
-          vec3 foamCol = mix(vec3(0.76, 0.93, 0.94), vec3(0.97, 1.0, 0.99), smoothstep(0.2, 0.9, hNorm + lipHint * 0.5));
+          vec3 foamCol = mix(vec3(0.68, 0.87, 0.90), vec3(0.92, 0.97, 0.97), smoothstep(0.2, 0.9, hNorm + lipHint * 0.4));
           col = mix(col, foamCol, foamMask);
 
           // Subtle dreamy atmospheric mist blending distant water into horizon sky
-          float fogAmt = 1.0 - exp(-dist * dist * 0.0014);
-          col = mix(col, skyCol, clamp(fogAmt, 0.0, 0.88));
+          float fogAmt = 1.0 - exp(-dist * dist * 0.0011);
+          col = mix(col, skyCol, clamp(fogAmt, 0.0, 0.86));
         }
 
         // Subtle misty spray glow when offshore wind is blowing off the wave

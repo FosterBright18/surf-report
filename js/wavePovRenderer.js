@@ -1,4 +1,4 @@
-import { WaveShaderPov } from "./waveShaderPov.js?v=oneside1";
+import { WaveShaderPov } from "./waveShaderPov.js?v=cleanwave1";
 
 /**
  * Fullscreen wave visualizer:
@@ -733,9 +733,14 @@ export class WavePovRenderer {
     ctx.stroke();
 
     // Soft moonlit highlight glint along right rail
-    this.drawSoftWash(ctx, noseX + hw * 0.34, h * 0.85 + bob * 0.4, 24, 68, 0.28, "255, 240, 185", 0.28);
+    this.drawSoftWash(ctx, noseX + hw * 0.34, h * 0.85 + bob * 0.4, 24, 68, 0.28, "255, 240, 185", 0.22);
     ctx.restore();
 
+    // Re-trace surfboard outline cleanly (drawSoftWash replaced the active path)
+    ctx.beginPath();
+    ctx.moveTo(bx - hw, h + 32);
+    ctx.quadraticCurveTo(noseX - hw * 0.48, h * 0.785 + bob * 0.45, noseX, noseY);
+    ctx.quadraticCurveTo(noseX + hw * 0.48, h * 0.785 + bob * 0.45, bx + hw, h + 32);
     ctx.strokeStyle = "rgba(11, 42, 48, 0.48)";
     ctx.lineWidth = 2;
     ctx.stroke();
