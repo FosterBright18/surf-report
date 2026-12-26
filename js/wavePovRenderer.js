@@ -53,11 +53,15 @@ export class WavePovRenderer {
     this.spGeo = null;
     this.spMat = null;
     this.spSeed = [];
-    this.fpvBoard = null;
-    this.riderGroup = null;
-    this.riderRig = null;
-    this.rulerGroup = null;
-    this.lastRulerKey = "";
+    this.board = null;
+    this.boardState = {
+      x: -7.5,
+      u: 0.77,
+      vx: 0,
+      pos: null,
+      fwd: null,
+      normal: null
+    };
 
     // Drag-to-look offsets in 1st Person mode
     this.fpvYaw = 0;
@@ -288,7 +292,7 @@ export class WavePovRenderer {
         uSkyTop: { value: skyZenith },
         uSkyHor: { value: skyHorizon },
         uFogColor: { value: skyHorizon },
-        uFogDensity: { value: 0.0082 },
+        uFogDensity: { value: 0.0105 },
         uChop: { value: this.state.chop }
       },
       vertexShader: `
@@ -447,60 +451,13 @@ export class WavePovRenderer {
     this.sprayPoints = new THREE.Points(this.spGeo, this.spMat);
     this.scene.add(this.sprayPoints);
 
-    // Sculpted 3D shortboard nose for 1st Person mode
-    this.fpvBoard = new THREE.Group();
-    const bShape = new THREE.Shape();
-    bShape.moveTo(3.15, 0);
-    bShape.bezierCurveTo(2.4, 0.58, 0.9, 0.88, -0.4, 0.82);
-    bShape.bezierCurveTo(-1.6, 0.75, -2.5, 0.52, -2.85, 0.22);
-    bShape.lineTo(-2.95, 0);
-    bShape.lineTo(-2.85, -0.22);
-    bShape.bezierCurveTo(-2.5, -0.52, -1.6, -0.75, -0.4, -0.82);
-    bShape.bezierCurveTo(0.9, -0.88, 2.4, -0.58, 3.15, 0);
-    const bGeo = new THREE.ExtrudeGeometry(bShape, {
-      depth: 0.12,
-      bevelEnabled: true,
-      bevelThickness: 0.05,
-      bevelSize: 0.04,
-      bevelSegments: 3,
-      curveSegments: 20
-    });
-    bGeo.rotateX(-Math.PI / 2);
-    const bPos = bGeo.attributes.position;
-    for (let i = 0; i < bPos.count; i++) {
-      const bx = bPos.getX(i);
-      const rocker = bx > 0.6 ? Math.pow((bx - 0.6) / 2.55, 2) * 0.44 : 0;
-      bPos.setY(i, bPos.getY(i) + rocker);
-    }
-    bGeo.computeVertexNormals();
-    this.fpvBoard.add(
-      new THREE.Mesh(bGeo, new THREE.MeshStandardMaterial({ color: 0xf4fbfc, roughness: 0.26, metalness: 0.05 }))
-    );
-    const noseStripe = new THREE.Mesh(
-      new THREE.BoxGeometry(0.92, 0.04, 1.04),
-      new THREE.MeshStandardMaterial({ color: 0x76e694, roughness: 0.35 })
-    );
-    noseStripe.position.set(1.62, 0.22, 0);
-    noseStripe.rotation.z = 0.095;
-    this.fpvBoard.add(noseStripe);
-    const bStringer = new THREE.Mesh(
-      new THREE.BoxGeometry(5.6, 0.03, 0.04),
-      new THREE.MeshStandardMaterial({ color: 0x3b8ea0, roughness: 0.4 })
-    );
-    bStringer.position.set(0.05, 0.21, 0);
-    this.fpvBoard.add(bStringer);
+    // Single physically-simulated 6'0" shortboard riding directly on the live wave surface
+    // (no mannequin, no cluttered pill ruler!)
+    this.buildSurfboard();
     this.scene.add(new THREE.HemisphereLight(0xcbe8f0, 0x16424f, 1.35));
-    const bLight = new THREE.DirectionalLight(0xfff6e0, 1.15);
+    const bLight = new THREE.DirectionalLight(0xfff6e0, 1.25);
     bLight.position.set(-8, 16, 12);
     this.scene.add(bLight);
-    this.fpvBoard.visible = false;
-    this.scene.add(this.fpvBoard);
-
-    // 5'7" Surfer on 6'0" shortboard + clean vertical scale ruler (shown in Side View & Orbit)
-    this.buildSideRiderAndBoard();
-    this.rulerGroup = new THREE.Group();
-    this.scene.add(this.rulerGroup);
-    this.rebuildScaleRuler();
 
     // Drag-to-look listeners for 1st Person view
     const dom = this.renderer.domElement;
@@ -525,307 +482,252 @@ export class WavePovRenderer {
   }
 
   /**
-   * Builds a clean, sleek, properly proportioned 5'7" (5.583 ft) surfer standing
-   * on a sculpted 6'0" shortboard right beside the wave for true side-by-side scale.
+   * Rocker curve shared by board extrusion and deck graphics so paint stripe,
+   * stringer, and tail pad conform flush to the curved surfboard deck.
    */
-  buildSideRiderAndBoard() {
-    const THREE = this.THREE;
-    this.riderGroup = new THREE.Group();
-    this.scene.add(this.riderGroup);
-
-    // Clone clean 6'0" shortboard deck under surfer's feet
-    const bShape = new THREE.Shape();
-    bShape.moveTo(3.15, 0);
-    bShape.bezierCurveTo(2.4, 0.58, 0.9, 0.88, -0.4, 0.82);
-    bShape.bezierCurveTo(-1.6, 0.75, -2.5, 0.52, -2.85, 0.22);
-    bShape.lineTo(-2.95, 0);
-    bShape.lineTo(-2.85, -0.22);
-    bShape.bezierCurveTo(-2.5, -0.52, -1.6, -0.75, -0.4, -0.82);
-    bShape.bezierCurveTo(0.9, -0.88, 2.4, -0.58, 3.15, 0);
-    const bGeo = new THREE.ExtrudeGeometry(bShape, {
-      depth: 0.12,
-      bevelEnabled: true,
-      bevelThickness: 0.05,
-      bevelSize: 0.04,
-      bevelSegments: 3,
-      curveSegments: 20
-    });
-    bGeo.rotateX(-Math.PI / 2);
-    const bPos = bGeo.attributes.position;
-    for (let i = 0; i < bPos.count; i++) {
-      const bx = bPos.getX(i);
-      const rocker = bx > 0.6 ? Math.pow((bx - 0.6) / 2.55, 2) * 0.42 : 0;
-      bPos.setY(i, bPos.getY(i) + rocker);
-    }
-    bGeo.computeVertexNormals();
-    this.riderGroup.add(new THREE.Mesh(bGeo, new THREE.MeshStandardMaterial({ color: 0xf4fbfc, roughness: 0.26 })));
-
-    const stripe = new THREE.Mesh(
-      new THREE.BoxGeometry(0.92, 0.04, 1.04),
-      new THREE.MeshStandardMaterial({ color: 0x76e694, roughness: 0.35 })
-    );
-    stripe.position.set(1.62, 0.21, 0);
-    stripe.rotation.z = 0.09;
-    this.riderGroup.add(stripe);
-
-    const pad = new THREE.Mesh(
-      new THREE.BoxGeometry(1.05, 0.04, 0.85),
-      new THREE.MeshStandardMaterial({ color: 0x0b2a30, roughness: 0.9 })
-    );
-    pad.position.set(-1.95, 0.20, 0);
-    this.riderGroup.add(pad);
-
-    // Smooth dark wetsuit surfer (exact 5.583 ft standing tall!)
-    const suitDark = new THREE.MeshStandardMaterial({ color: 0x0c212c, roughness: 0.62, metalness: 0.05 });
-    const suitTeal = new THREE.MeshStandardMaterial({ color: 0x266d7e, roughness: 0.52 });
-    const suitMint = new THREE.MeshStandardMaterial({ color: 0x76e694, roughness: 0.42 });
-    const skinMat = new THREE.MeshStandardMaterial({ color: 0xdba982, roughness: 0.72 });
-    const hairMat = new THREE.MeshStandardMaterial({ color: 0x1a1c24, roughness: 0.85 });
-
-    const surfer = new THREE.Group();
-    surfer.position.set(-0.2, 0.20, 0);
-    this.riderGroup.add(surfer);
-
-    const pelvis = new THREE.Group();
-    pelvis.position.set(0, 2.86, 0);
-    surfer.add(pelvis);
-
-    const hips = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.40, 0.55, 16), suitDark);
-    hips.scale.set(0.75, 1, 0.98);
-    pelvis.add(hips);
-
-    const torso = new THREE.Group();
-    torso.position.set(0, 0.22, 0);
-    pelvis.add(torso);
-
-    const waist = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.36, 1.05, 18), suitDark);
-    waist.position.set(0, 0.52, 0);
-    waist.scale.set(0.78, 1, 1.04);
-    torso.add(waist);
-
-    const chest = new THREE.Mesh(new THREE.CylinderGeometry(0.48, 0.44, 0.68, 18), suitTeal);
-    chest.position.set(0, 1.24, 0);
-    chest.scale.set(0.78, 1, 1.08);
-    torso.add(chest);
-
-    const collar = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.04, 8, 20), suitMint);
-    collar.rotation.x = Math.PI / 2;
-    collar.position.set(0, 1.56, 0);
-    torso.add(collar);
-
-    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.17, 0.28, 14), skinMat);
-    neck.position.set(0, 1.66, 0);
-    torso.add(neck);
-
-    const head = new THREE.Group();
-    head.position.set(0.03, 2.08, 0);
-    torso.add(head);
-
-    const skull = new THREE.Mesh(new THREE.SphereGeometry(0.37, 20, 18), skinMat);
-    skull.scale.set(0.95, 1.12, 0.88);
-    head.add(skull);
-
-    const hair = new THREE.Mesh(
-      new THREE.SphereGeometry(0.39, 18, 14, 0, Math.PI * 2, 0, Math.PI * 0.56),
-      hairMat
-    );
-    hair.position.set(-0.02, 0.06, 0);
-    hair.scale.set(0.98, 1.04, 0.92);
-    head.add(hair);
-
-    // Tapered smooth cylinder limbs (sleeker & more natural than bulky capsules)
-    const mkLimb = (len, rTop, rBot, mat) => {
-      const g = new THREE.Group();
-      const m = new THREE.Mesh(new THREE.CylinderGeometry(rTop, rBot, len, 12), mat);
-      m.position.set(0, -len / 2, 0);
-      g.add(m);
-      const j = new THREE.Mesh(new THREE.SphereGeometry(rTop * 0.98, 10, 10), mat);
-      g.add(j);
-      return g;
-    };
-
-    const backHip = new THREE.Group();
-    backHip.position.set(-0.28, -0.15, 0.14);
-    pelvis.add(backHip);
-    const backThigh = mkLimb(1.36, 0.20, 0.15, suitDark);
-    backHip.add(backThigh);
-    const backKnee = new THREE.Group();
-    backKnee.position.set(0, -1.36, 0);
-    backThigh.add(backKnee);
-    const backShin = mkLimb(1.32, 0.145, 0.105, suitDark);
-    backKnee.add(backShin);
-    const backFoot = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.12, 0.20), skinMat);
-    backFoot.position.set(0.06, -1.36, 0);
-    backShin.add(backFoot);
-
-    const frontHip = new THREE.Group();
-    frontHip.position.set(0.28, -0.15, -0.10);
-    pelvis.add(frontHip);
-    const frontThigh = mkLimb(1.36, 0.20, 0.15, suitDark);
-    frontHip.add(frontThigh);
-    const frontKnee = new THREE.Group();
-    frontKnee.position.set(0, -1.36, 0);
-    frontThigh.add(frontKnee);
-    const frontShin = mkLimb(1.32, 0.145, 0.105, suitDark);
-    frontKnee.add(frontShin);
-    const frontFoot = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.12, 0.20), skinMat);
-    frontFoot.position.set(0.08, -1.36, 0);
-    frontShin.add(frontFoot);
-
-    const frontShoulder = new THREE.Group();
-    frontShoulder.position.set(0.18, 1.38, -0.52);
-    torso.add(frontShoulder);
-    const frontUpper = mkLimb(0.98, 0.125, 0.105, suitTeal);
-    frontShoulder.add(frontUpper);
-    const frontElbow = new THREE.Group();
-    frontElbow.position.set(0, -0.98, 0);
-    frontUpper.add(frontElbow);
-    const frontFore = mkLimb(0.90, 0.10, 0.075, suitDark);
-    frontElbow.add(frontFore);
-
-    const backShoulder = new THREE.Group();
-    backShoulder.position.set(-0.18, 1.38, 0.52);
-    torso.add(backShoulder);
-    const backUpper = mkLimb(0.98, 0.125, 0.105, suitTeal);
-    backShoulder.add(backUpper);
-    const backElbow = new THREE.Group();
-    backElbow.position.set(0, -0.98, 0);
-    backUpper.add(backElbow);
-    const backFore = mkLimb(0.90, 0.10, 0.075, suitDark);
-    backElbow.add(backFore);
-
-    this.riderRig = {
-      pelvis, torso, head, backHip, backKnee, frontHip, frontKnee,
-      frontShoulder, frontElbow, backShoulder, backElbow
-    };
-    this.updateRiderPose(0);
+  boardRocker(bx) {
+    if (bx > 0.6) return Math.pow((bx - 0.6) / 2.55, 2) * 0.44;
+    return Math.pow(Math.min(0, bx + 1.0) / 2.0, 2) * 0.12;
   }
 
-  updateRiderPose(t) {
-    if (!this.riderRig) return;
-    const r = this.riderRig;
-    const crouch = this.state.stance === "crouched";
-    const sway = Math.sin(t * 2.0) * 0.03;
-
-    if (crouch) {
-      r.pelvis.position.y = 2.05 + Math.sin(t * 2.5) * 0.03;
-      r.torso.rotation.set(0.10, -0.15, -0.16 + sway);
-      r.head.rotation.set(0, 0.16, 0.12);
-      r.frontHip.rotation.set(-0.08, 0, 0.68);
-      r.frontKnee.rotation.set(0, 0, -1.04);
-      r.backHip.rotation.set(0.12, 0, -0.56);
-      r.backKnee.rotation.set(0, 0, -0.82);
-      r.frontShoulder.rotation.set(-0.24, 0.08, 1.12 + sway);
-      r.frontElbow.rotation.set(0, 0, 0.36);
-      r.backShoulder.rotation.set(0.20, 0, -1.02 - sway);
-      r.backElbow.rotation.set(0, 0, -0.45);
-    } else {
-      r.pelvis.position.y = 2.84 + Math.sin(t * 1.8) * 0.02;
-      r.torso.rotation.set(0.03, -0.06, -0.03 + sway * 0.5);
-      r.head.rotation.set(0, 0.10, 0.02);
-      r.frontHip.rotation.set(-0.03, 0, 0.24);
-      r.frontKnee.rotation.set(0, 0, -0.22);
-      r.backHip.rotation.set(0.03, 0, -0.22);
-      r.backKnee.rotation.set(0, 0, -0.18);
-      r.frontShoulder.rotation.set(-0.14, 0, 0.92 + sway);
-      r.frontElbow.rotation.set(0, 0, 0.28);
-      r.backShoulder.rotation.set(0.12, 0, -0.88 - sway);
-      r.backElbow.rotation.set(0, 0, -0.26);
-    }
-  }
-
-  makeScaleSprite(text, bg = "rgba(11,42,48,0.78)", fg = "#FFFFFF") {
+  /**
+   * Builds a sculpted, smooth parametric 6'0" shortboard (local +X = nose, +Y = deck up, +Z = right rail)
+   * with real foil thickness, rounded rails, and a crisp CanvasTexture deck graphic
+   * (zero ExtrudeGeometry chord-bridging or z-fighting!) driven by live wave physics.
+   */
+  buildSurfboard() {
     const THREE = this.THREE;
-    const c = document.createElement("canvas");
-    c.width = 256;
-    c.height = 60;
-    const ctx = c.getContext("2d");
-    ctx.fillStyle = bg;
+    this.board = new THREE.Group();
+    this.scene.add(this.board);
+
+    const X_TAIL = -2.95;
+    const X_NOSE = 3.15;
+    const LEN = X_NOSE - X_TAIL;
+
+    // Classic 6'0" shortboard half-width curve (u=0 tail -> u=1 nose)
+    const outlineCurve = new THREE.SplineCurve([
+      new THREE.Vector2(0.0, 0.25),
+      new THREE.Vector2(0.10, 0.45),
+      new THREE.Vector2(0.24, 0.65),
+      new THREE.Vector2(0.44, 0.77),
+      new THREE.Vector2(0.64, 0.71),
+      new THREE.Vector2(0.82, 0.48),
+      new THREE.Vector2(0.94, 0.22),
+      new THREE.Vector2(1.0, 0.0)
+    ]);
+    const halfWAt = (u) => Math.max(0.008, outlineCurve.getPoint(Math.max(0, Math.min(1, u))).y);
+    const halfTAt = (u) => 0.032 + 0.088 * Math.pow(Math.sin(Math.max(0, Math.min(1, u)) * Math.PI), 0.78);
+
+    const NX = 36;
+    const NZ = 18;
+    const buildShell = (isTop) => {
+      const geo = new THREE.BufferGeometry();
+      const verts = new Float32Array((NX + 1) * (NZ + 1) * 3);
+      const uvs = new Float32Array((NX + 1) * (NZ + 1) * 2);
+      const idx = [];
+
+      for (let ix = 0; ix <= NX; ix++) {
+        const u = ix / NX;
+        const bx = X_TAIL + u * LEN;
+        const hw = halfWAt(u);
+        const ht = halfTAt(u);
+        const rock = this.boardRocker(bx);
+
+        for (let iz = 0; iz <= NZ; iz++) {
+          const v = iz / NZ;
+          const s = v * 2 - 1; // -1 left rail -> +1 right rail
+          const bz = s * hw;
+          // Smooth domed fiberglass deck vs tucked slight-vee bottom hull
+          const edge = Math.max(0, 1 - s * s);
+          const dy = isTop
+            ? ht * Math.pow(edge, 0.42)
+            : -ht * 0.52 * Math.pow(edge, 0.30);
+
+          const k = ix * (NZ + 1) + iz;
+          verts[k * 3] = bx;
+          verts[k * 3 + 1] = rock + dy;
+          verts[k * 3 + 2] = bz;
+          uvs[k * 2] = u;
+          uvs[k * 2 + 1] = v;
+        }
+      }
+      for (let ix = 0; ix < NX; ix++) {
+        for (let iz = 0; iz < NZ; iz++) {
+          const a = ix * (NZ + 1) + iz;
+          const b = a + 1;
+          const c = a + (NZ + 1);
+          const d = c + 1;
+          if (isTop) idx.push(a, b, c, b, d, c);
+          else idx.push(a, c, b, b, c, d);
+        }
+      }
+      geo.setAttribute("position", new THREE.BufferAttribute(verts, 3));
+      geo.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
+      geo.setIndex(idx);
+      geo.computeVertexNormals();
+      return geo;
+    };
+
+    // High-res painted deck texture (u=0 tail -> u=1 nose, v=0..1 left->right rail)
+    const texW = 1024;
+    const texH = 512;
+    const cvs = document.createElement("canvas");
+    cvs.width = texW;
+    cvs.height = texH;
+    const ctx = cvs.getContext("2d");
+
+    // Clean fiberglass off-white base
+    ctx.fillStyle = "#f4fbfc";
+    ctx.fillRect(0, 0, texW, texH);
+
+    // Mint green nose paint dip (#76E694) with crisp diagonal surf-shop line
+    ctx.fillStyle = "#76e694";
     ctx.beginPath();
-    ctx.roundRect(10, 8, 236, 44, 22);
+    ctx.moveTo(texW * 0.68, 0);
+    ctx.lineTo(texW, 0);
+    ctx.lineTo(texW, texH);
+    ctx.lineTo(texW * 0.74, texH);
+    ctx.closePath();
     ctx.fill();
-    ctx.font = "700 22px system-ui, -apple-system, sans-serif";
-    ctx.fillStyle = fg;
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText(text, 128, 31);
-    const sp = new THREE.Sprite(new THREE.SpriteMaterial({
-      map: new THREE.CanvasTexture(c),
-      transparent: true,
-      depthTest: false
-    }));
-    sp.scale.set(3.2, 0.75, 1);
-    sp.renderOrder = 10;
-    return sp;
+
+    // Subtle crisp accent pinline separating mint nose & white deck
+    ctx.strokeStyle = "#0b2a30";
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.moveTo(texW * 0.68, 0);
+    ctx.lineTo(texW * 0.74, texH);
+    ctx.stroke();
+
+    // Full center stringer (#3B8EA0) nose to tail
+    ctx.fillStyle = "#3b8ea0";
+    ctx.fillRect(0, texH * 0.5 - 7, texW, 14);
+
+    // Subtle darker tail traction pad (#0B2A30) with kick grooves
+    const padX0 = texW * 0.055;
+    const padX1 = texW * 0.255;
+    ctx.fillStyle = "#0b2a30";
+    ctx.beginPath();
+    ctx.moveTo(padX0, texH * 0.28);
+    ctx.lineTo(padX1, texH * 0.19);
+    ctx.lineTo(padX1, texH * 0.81);
+    ctx.lineTo(padX0, texH * 0.72);
+    ctx.closePath();
+    ctx.fill();
+    // Subtle diamond traction line grooves
+    ctx.strokeStyle = "rgba(118, 230, 148, 0.22)";
+    ctx.lineWidth = 2;
+    for (let px = padX0 + 18; px < padX1 - 8; px += 22) {
+      ctx.beginPath();
+      ctx.moveTo(px, texH * 0.22);
+      ctx.lineTo(px, texH * 0.78);
+      ctx.stroke();
+    }
+
+    const deckTex = new THREE.CanvasTexture(cvs);
+    deckTex.colorSpace = THREE.SRGBColorSpace;
+    deckTex.anisotropy = 4;
+
+    const topMesh = new THREE.Mesh(
+      buildShell(true),
+      new THREE.MeshStandardMaterial({ map: deckTex, roughness: 0.22, metalness: 0.04 })
+    );
+    const botMesh = new THREE.Mesh(
+      buildShell(false),
+      new THREE.MeshStandardMaterial({ color: 0xeef7f9, roughness: 0.22, metalness: 0.04 })
+    );
+    this.board.add(topMesh);
+    this.board.add(botMesh);
+
+    // Thruster fins underneath tail
+    const finGeo = new THREE.ConeGeometry(0.15, 0.42, 4);
+    finGeo.scale(1.45, 1, 0.22);
+    const finMat = new THREE.MeshStandardMaterial({ color: 0x0b2a30, roughness: 0.35 });
+    const cFin = new THREE.Mesh(finGeo, finMat);
+    cFin.rotation.x = Math.PI;
+    cFin.position.set(-2.22, -0.22 + this.boardRocker(-2.22), 0);
+    this.board.add(cFin);
+    [-0.38, 0.38].forEach((fz) => {
+      const sFin = new THREE.Mesh(finGeo, finMat);
+      sFin.rotation.x = Math.PI;
+      sFin.position.set(-1.66, -0.20 + this.boardRocker(-1.66), fz);
+      this.board.add(sFin);
+    });
   }
 
-  rebuildScaleRuler() {
-    if (!this.rulerGroup) return;
+  /**
+   * Real wave-surface physics step for the surfboard:
+   * Samples the live evalSlice(x, u, t, hydro) surface directly at nose, tail,
+   * and side rails to compute exact contact position, real wave normal, and
+   * carving heading angle inside the hollow pocket just ahead of the crash.
+   */
+  stepBoardPhysics(dt) {
+    if (!this.board || !this.THREE) return;
     const THREE = this.THREE;
-    const key = `${this.state.waveHeightFt.toFixed(1)}_${this.state.stance}_${this.state.isMetric}`;
-    if (key === this.lastRulerKey) return;
-    this.lastRulerKey = key;
+    const hydro = this.computeHydrodynamics();
+    const t = this.simTime;
+    const H = this.state.waveHeightFt;
 
-    while (this.rulerGroup.children.length) {
-      this.rulerGroup.remove(this.rulerGroup.children[0]);
-    }
+    // Position strictly inside the hollow curling pocket (breakPhase ~ 0.35-0.46)
+    // right ahead of the crashing lip (-X crashes, +X peels open toward shoulder!)
+    const peelOffset = Math.sin(t * 0.25) * 4.5;
+    const pocketLead = 5.5 + Math.min(6.0, H * 0.55);
+    const targetX = peelOffset - pocketLead;
+    // Lower concave transition curve where fins hold cleanly
+    const targetU = H < 3.5 ? 0.755 : 0.78;
 
-    const H = Math.max(1, Math.min(16, this.state.waveHeightFt));
-    const maxFt = Math.max(8, Math.ceil(H + 2));
-    const rx = 2.8;
-    const rz = 0;
+    // Smooth spring-damper horizontal glide tracking the live moving peel line
+    const stiffness = 14.0;
+    const damping = 5.6;
+    const ax = (targetX - this.boardState.x) * stiffness - this.boardState.vx * damping;
+    this.boardState.vx += ax * dt;
+    this.boardState.x += this.boardState.vx * dt;
+    this.boardState.u += (targetU - this.boardState.u) * Math.min(1, dt * 6.0);
 
-    // Subtle vertical height pole
-    const pole = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.055, 0.055, maxFt, 8),
-      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.65 })
-    );
-    pole.position.set(rx, maxFt / 2, rz);
-    this.rulerGroup.add(pole);
+    const bx = this.boardState.x;
+    const bu = this.boardState.u;
 
-    const tickMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.45 });
-    const step = maxFt > 14 ? 2 : 1;
-    for (let ft = 0; ft <= maxFt; ft += step) {
-      const tick = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.045, 0.045), tickMat);
-      tick.position.set(rx + 0.36, ft, rz);
-      this.rulerGroup.add(tick);
+    // Sample exact wave surface frame at (bx, bu)
+    const dx = 1.6;
+    const du = 0.025;
+    const [zC, yC] = this.evalSlice(bx, bu, t, hydro);
+    const [zFwd, yFwd] = this.evalSlice(bx + dx, bu, t, hydro);
+    const [zBack, yBack] = this.evalSlice(bx - dx, bu, t, hydro);
+    const [zUp, yUp] = this.evalSlice(bx, bu - du, t, hydro);   // Higher up face toward lip
+    const [zDn, yDn] = this.evalSlice(bx, bu + du, t, hydro);   // Lower toward trough
 
-      const lbl = this.state.isMetric ? `${(ft * 0.3048).toFixed(1)} m` : `${ft} ft`;
-      const sp = this.makeScaleSprite(lbl, "rgba(11,42,48,0.75)", "#FFFFFF");
-      sp.position.set(rx - 1.9, ft, rz);
-      this.rulerGroup.add(sp);
-    }
+    const pC = new THREE.Vector3(bx, yC, zC);
+    const tangentX = new THREE.Vector3(2 * dx, yFwd - yBack, zFwd - zBack).normalize();
+    const tangentDown = new THREE.Vector3(0, yDn - yUp, zDn - zUp).normalize();
 
-    // 5'7" Surfer head height reference dashed line
-    const headY = this.state.stance === "crouched" ? 4.78 : 5.583;
-    const hGeo = new THREE.BufferGeometry().setFromPoints([
-      new THREE.Vector3(rx, headY, rz),
-      new THREE.Vector3(rx + 8.5, headY, rz)
-    ]);
-    const hLine = new THREE.Line(hGeo, new THREE.LineDashedMaterial({ color: 0xffffff, dashSize: 0.4, gapSize: 0.25 }));
-    hLine.computeLineDistances();
-    this.rulerGroup.add(hLine);
+    // True outward wave face normal (winding tangentDown x tangentX ALWAYS points
+    // from water into air even under an overhanging pitching lip — never flip!)
+    const surfNormal = new THREE.Vector3().crossVectors(tangentDown, tangentX).normalize();
 
-    const headLbl = this.makeScaleSprite(
-      this.state.stance === "crouched" ? "CROUCH · ~4'9\"" : "YOU · 5'7\"",
-      "#3B8EA0",
-      "#FFFFFF"
-    );
-    headLbl.position.set(rx + 2.8, headY + 0.65, rz);
-    this.rulerGroup.add(headLbl);
+    // Carving down-the-line (+X, exiting the barrel away from the crashing lip behind)
+    // with slight natural S-trim down the concave face
+    const trimAngle = 0.19 + Math.sin(t * 1.1) * 0.045;
+    const boardFwd = tangentX.clone()
+      .multiplyScalar(Math.cos(trimAngle))
+      .addScaledVector(tangentDown, Math.sin(trimAngle))
+      .normalize();
 
-    // Mint green Wave Lip reference line
-    const lipGeo = new THREE.BufferGeometry().setFromPoints([
-      new THREE.Vector3(rx, H, rz),
-      new THREE.Vector3(rx + 9.0, H, -3.2)
-    ]);
-    this.rulerGroup.add(new THREE.Line(lipGeo, new THREE.LineBasicMaterial({ color: 0x76e694 })));
-    const lipTxt = this.state.isMetric
-      ? `WAVE · ${(H * 0.3048).toFixed(1)} m`
-      : `WAVE · ${H.toFixed(1)} ft`;
-    const lipLbl = this.makeScaleSprite(lipTxt, "#0B2A30", "#76E694");
-    lipLbl.position.set(rx + 8.6, H + 0.72, -1.2);
-    this.rulerGroup.add(lipLbl);
+    // Build exact orthonormal basis (local +X = boardFwd, local +Y = orthoUp, local +Z = right rail)
+    const boardRight = new THREE.Vector3().crossVectors(boardFwd, surfNormal).normalize();
+    const orthoUp = new THREE.Vector3().crossVectors(boardRight, boardFwd).normalize();
+
+    // Slight bank into the left rail (-Z wave wall) so the inside edge engages the face realistically
+    const rotMat = new THREE.Matrix4().makeBasis(boardFwd, orthoUp, boardRight);
+    const bankQuat = new THREE.Quaternion().setFromAxisAngle(boardFwd, -0.09);
+
+    // Seat board firmly into the water surface (hull kisses water without floating gap)
+    const boardPos = pC.clone().addScaledVector(orthoUp, 0.07);
+    this.board.position.copy(boardPos);
+    this.board.quaternion.setFromRotationMatrix(rotMat).premultiply(bankQuat);
+
+    this.boardState.pos = boardPos;
+    this.boardState.fwd = boardFwd;
+    this.boardState.normal = orthoUp;
+    this.boardState.right = boardRight;
   }
 
   applyWeatherMood() {
@@ -1007,47 +909,40 @@ export class WavePovRenderer {
     }
   }
 
+  /**
+   * Places the 1st Person camera at exact 5'7" standing/crouched eye height ON the
+   * physically simulated surfboard inside the hollow pocket, pointing forward
+   * down the line with the curling wall & pitching lip framing the left side,
+   * the open barrel exit ahead, and the sculpted board nose visible below.
+   */
   updateFpvCamera() {
-    if (!this.camera || !this.fpvBoard) return;
-    const H = this.state.waveHeightFt;
-    const t = this.simTime;
-    const peelOffset = Math.sin(t * 0.25) * 4.5;
-    const eyeH = this.state.stance === "crouched" ? 4.45 : 5.25;
-    const bob = Math.sin(t * 1.75) * 0.12;
-    const sway = Math.sin(t * 1.05) * 0.10;
+    if (!this.camera || !this.board || !this.boardState.pos) return;
+    const THREE = this.THREE;
+    const crouch = this.state.stance === "crouched";
+    const eyeH = crouch ? 3.85 : 4.65;
 
-    const baseZ = Math.max(5.8, H * 0.72 + 2.2);
-    const bx = peelOffset + 2.8;
-    const by = 0.22 + bob;
-    const bz = baseZ + sway;
+    const pos = this.boardState.pos;
+    const fwd = this.boardState.fwd;
+    const up = new THREE.Vector3(0, 1, 0);
 
-    this.camera.position.set(bx, by + eyeH, bz);
+    // Stand naturally near the rear-mid deck so the board nose + mint stripe frame clearly ahead
+    const camPos = pos.clone()
+      .addScaledVector(fwd, -2.25)
+      .addScaledVector(up, eyeH);
 
-    const lookAngle = Math.PI + 0.18 + this.fpvYaw;
-    const pitch = -0.18 + this.fpvPitch;
-    const dist = 16;
-    const tx = this.camera.position.x + Math.cos(lookAngle) * Math.cos(pitch) * dist;
-    const ty = this.camera.position.y + Math.sin(pitch) * dist;
-    const tz = this.camera.position.z + Math.sin(lookAngle) * Math.cos(pitch) * dist;
+    this.camera.position.copy(camPos);
+
+    // Look down the line (+X) angled gently into the curving pocket wall (-Z = left)
+    // and slightly downward so both the board nose and the overhead lip exit frame cleanly.
+    const baseYaw = Math.atan2(fwd.z, fwd.x) - 0.22;
+    const lookYaw = baseYaw + this.fpvYaw;
+    const lookPitch = (crouch ? -0.24 : -0.32) + this.fpvPitch;
+    const lookDist = 16.0;
+
+    const tx = camPos.x + Math.cos(lookYaw) * Math.cos(lookPitch) * lookDist;
+    const ty = camPos.y + Math.sin(lookPitch) * lookDist;
+    const tz = camPos.z + Math.sin(lookYaw) * Math.cos(lookPitch) * lookDist;
     this.camera.lookAt(tx, ty, tz);
-
-    // Mount sculpted surfboard nose cleanly in lower-center foreground of the camera view
-    // so you unmistakably feel like you are standing on your board riding toward the pocket!
-    this.fpvBoard.visible = true;
-    const camRight = new this.THREE.Vector3(1, 0, 0).applyQuaternion(this.camera.quaternion);
-    const camUp = new this.THREE.Vector3(0, 1, 0).applyQuaternion(this.camera.quaternion);
-    const camFwd = new this.THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
-
-    const boardOffset = camFwd.clone().multiplyScalar(5.8)
-      .addScaledVector(camUp, -2.55 + Math.sin(t * 1.6) * 0.05)
-      .addScaledVector(camRight, 0.06 + Math.cos(t * 1.2) * 0.04);
-
-    this.fpvBoard.position.copy(this.camera.position).add(boardOffset);
-    this.fpvBoard.quaternion.copy(this.camera.quaternion);
-    // Rotate local board nose (+X) to point forward into the frame (-Z) with slight upward perspective tilt
-    this.fpvBoard.rotateY(Math.PI * 0.5);
-    this.fpvBoard.rotateZ(0.24 + Math.sin(t * 1.4) * 0.02);
-    this.fpvBoard.scale.setScalar(0.85);
   }
 
   applyViewMode(mode) {
@@ -1055,31 +950,36 @@ export class WavePovRenderer {
     if (!this.ready) return;
 
     const H = this.state.waveHeightFt;
-    const isFpv = mode === "fpv";
-    this.fpvBoard.visible = isFpv;
-    if (this.riderGroup) this.riderGroup.visible = !isFpv;
-    if (this.rulerGroup) this.rulerGroup.visible = !isFpv;
+    if (this.board) this.board.visible = true;
 
-    if (isFpv) {
+    const targetFov = mode === "fpv" ? 74 : 46;
+    if (this.camera.fov !== targetFov) {
+      this.camera.fov = targetFov;
+      this.camera.updateProjectionMatrix();
+    }
+
+    if (mode === "fpv") {
       this.controls.enabled = false;
       this.fpvYaw = 0;
       this.fpvPitch = 0;
+      this.stepBoardPhysics(0.016);
       this.updateFpvCamera();
       return;
     }
 
-    this.rebuildScaleRuler();
     this.controls.enabled = true;
+    const peelOffset = Math.sin(this.simTime * 0.25) * 4.5;
+    const bx = peelOffset - (5.5 + Math.min(6.0, H * 0.55));
     if (mode === "side") {
-      // Frame BOTH the 5'7" surfer standing in the foreground trough AND the curling wave face + ruler!
-      const riderZ = Math.max(7.2, H * 1.15 + 4.4);
-      const dist = Math.max(22, 16 + H * 1.55);
-      this.camera.position.set(dist * 0.72, Math.max(4.4, H * 0.48 + 1.8), riderZ + Math.max(14, H * 0.85 + 7));
-      this.controls.target.set(0.5, Math.max(2.8, H * 0.42), riderZ * 0.45);
+      // Clean 3/4 side-pocket profile showing the FULL 6'0" board seated flush in the
+      // lower concave pocket, with the hollow lip curling & crashing right behind the tail!
+      const sideDist = Math.max(17.5, 13 + H * 1.48);
+      this.camera.position.set(bx + 11.5, Math.max(4.4, H * 0.56 + 1.8), sideDist);
+      this.controls.target.set(bx - 2.0, Math.max(1.4, H * 0.40), 2.2);
     } else {
       const dist = Math.max(24, 16 + H * 1.6);
-      this.camera.position.set(dist * 0.55, Math.max(9, H * 0.95 + 4), dist * 0.98);
-      this.controls.target.set(-4, H * 0.36, 1.5);
+      this.camera.position.set(peelOffset + dist * 0.45, Math.max(9, H * 0.95 + 4), dist * 0.98);
+      this.controls.target.set(peelOffset - 6, H * 0.36, 2.0);
     }
     this.controls.update();
   }
@@ -1087,15 +987,12 @@ export class WavePovRenderer {
   updateState(partial) {
     const prevMode = this.state.viewMode;
     const prevH = this.state.waveHeightFt;
-    const prevStance = this.state.stance;
     Object.assign(this.state, partial);
     if (!this.ready) return;
 
     this.applyWeatherMood();
     this.updateWave();
-    if (prevH !== this.state.waveHeightFt || prevStance !== this.state.stance) {
-      this.rebuildScaleRuler();
-    }
+    this.stepBoardPhysics(0.016);
 
     if (prevMode !== this.state.viewMode) {
       this.applyViewMode(this.state.viewMode);
@@ -1125,19 +1022,7 @@ export class WavePovRenderer {
       this.lastTime = now;
       this.simTime += dt;
       this.updateWave();
-      if (this.riderGroup && this.riderGroup.visible) {
-        const H = this.state.waveHeightFt;
-        const bob = Math.sin(this.simTime * 1.8) * 0.14;
-        // Keep the board safely clear in front of the sloped front trough foot at all wave heights
-        const rz = Math.max(7.2, H * 1.15 + 4.4);
-        this.riderGroup.position.set(6.0, 0.22 + bob, rz);
-        // Angle surfer cleanly in 3/4 broadside stance so both feet & arms read clearly!
-        this.riderGroup.rotation.set(0.02, 0.25, Math.sin(this.simTime * 1.5) * 0.025);
-        this.updateRiderPose(this.simTime);
-        if (this.rulerGroup) {
-          this.rulerGroup.position.set(0, 0.22 + bob * 0.25, rz);
-        }
-      }
+      this.stepBoardPhysics(dt);
       if (this.state.viewMode === "fpv") {
         this.updateFpvCamera();
       } else {
