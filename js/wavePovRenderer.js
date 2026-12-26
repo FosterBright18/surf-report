@@ -88,7 +88,7 @@ export class WavePovRenderer {
       chop: 0.16,
       weatherCode: 1,
       viewMode: "fpv",     // "fpv" | "side" | "orbit"
-      stance: "standing",  // "standing" (5.25 ft eyes) | "crouched" (4.45 ft eyes)
+      stance: "crouched",  // "crouched" (normal barrel stance, 3.25 ft eyes) | "standing" (5'7" 4.65 ft eyes)
       isMetric: false
     };
 
@@ -669,13 +669,12 @@ export class WavePovRenderer {
     const t = this.simTime;
     const H = this.state.waveHeightFt;
 
-    // Position strictly inside the hollow curling pocket (breakPhase ~ 0.35-0.46)
-    // right ahead of the crashing lip (-X crashes, +X peels open toward shoulder!)
+    // Position in the clean hollow barrel mouth (zero crashing-foam clipping!)
+    // verified against evalSlice coords: wall at z~4.5, lip overhead at y~7.4, board clear at z~7.9
     const peelOffset = Math.sin(t * 0.25) * 4.5;
-    const pocketLead = 7.2 + Math.min(5.0, H * 0.48);
+    const pocketLead = 8.0 + Math.min(4.5, H * 0.48);
     const targetX = peelOffset - pocketLead;
-    // Lower concave transition curve where fins hold cleanly
-    const targetU = H < 3.5 ? 0.755 : 0.78;
+    const targetU = H < 3.5 ? 0.765 : 0.775;
 
     // Smooth spring-damper horizontal glide tracking the live moving peel line
     const stiffness = 14.0;
@@ -705,10 +704,11 @@ export class WavePovRenderer {
     // from water into air even under an overhanging pitching lip — never flip!)
     const surfNormal = new THREE.Vector3().crossVectors(tangentDown, tangentX).normalize();
 
-    // Carving down-the-line (+X, exiting the barrel away from the crashing lip behind)
-    // with slight natural S-trim down the concave face
-    const trimAngle = 0.19 + Math.sin(t * 1.1) * 0.045;
+    // Carving straight into the hollow barrel arch (-X, matching the iconic wave-sim.html
+    // barrel perspective) with slight natural trim down the concave wall
+    const trimAngle = 0.14 + Math.sin(t * 1.1) * 0.04;
     const boardFwd = tangentX.clone()
+      .negate()
       .multiplyScalar(Math.cos(trimAngle))
       .addScaledVector(tangentDown, Math.sin(trimAngle))
       .normalize();
@@ -717,9 +717,9 @@ export class WavePovRenderer {
     const boardRight = new THREE.Vector3().crossVectors(boardFwd, surfNormal).normalize();
     const orthoUp = new THREE.Vector3().crossVectors(boardRight, boardFwd).normalize();
 
-    // Slight bank into the left rail (-Z wave wall) so the inside edge engages the face realistically
+    // Slight bank into the right rail (-Z wave wall when looking toward -X) for real rail hold
     const rotMat = new THREE.Matrix4().makeBasis(boardFwd, orthoUp, boardRight);
-    const bankQuat = new THREE.Quaternion().setFromAxisAngle(boardFwd, -0.09);
+    const bankQuat = new THREE.Quaternion().setFromAxisAngle(boardFwd, 0.08);
 
     // Seat board firmly into the water surface (hull kisses water without floating gap)
     const boardPos = pC.clone().addScaledVector(orthoUp, 0.07);
@@ -923,24 +923,26 @@ export class WavePovRenderer {
     if (!this.camera || !this.board || !this.boardState.pos) return;
     const THREE = this.THREE;
     const crouch = this.state.stance === "crouched";
-    const eyeH = crouch ? 3.85 : 4.65;
+    const eyeH = crouch ? 2.95 : 4.25;
 
     const pos = this.boardState.pos;
     const fwd = this.boardState.fwd;
-    const up = new THREE.Vector3(0, 1, 0);
+    // Lean subtly outward along the wave normal into the open barrel air pocket
+    const standDir = new THREE.Vector3(0, 1, 0)
+      .addScaledVector(this.boardState.normal, 0.34)
+      .normalize();
 
-    // Stand naturally near the rear-mid deck so the board nose + mint stripe frame clearly ahead
     const camPos = pos.clone()
-      .addScaledVector(fwd, -2.25)
-      .addScaledVector(up, eyeH);
+      .addScaledVector(fwd, -2.05)
+      .addScaledVector(standDir, eyeH);
 
     this.camera.position.copy(camPos);
 
-    // Look down the line (+X) angled gently into the curving pocket wall (-Z = left)
-    // and slightly downward so both the board nose and the overhead lip exit frame cleanly.
-    const baseYaw = Math.atan2(fwd.z, fwd.x) - 0.22;
+    // Look straight into the arching barrel mouth (-X) slightly toward the concave wall (-Z = right)
+    // so at 60° FOV the curling lip frames overhead while the mint surfboard nose sits clearly below
+    const baseYaw = Math.atan2(fwd.z, fwd.x) + 0.10;
     const lookYaw = baseYaw + this.fpvYaw;
-    const lookPitch = (crouch ? -0.24 : -0.32) + this.fpvPitch;
+    const lookPitch = (crouch ? -0.05 : -0.22) + this.fpvPitch;
     const lookDist = 16.0;
 
     const tx = camPos.x + Math.cos(lookYaw) * Math.cos(lookPitch) * lookDist;
@@ -974,7 +976,7 @@ export class WavePovRenderer {
     const H = this.state.waveHeightFt;
     if (this.board) this.board.visible = true;
 
-    const targetFov = mode === "fpv" ? 74 : 46;
+    const targetFov = mode === "fpv" ? 60 : 46;
     if (this.camera.fov !== targetFov) {
       this.camera.fov = targetFov;
       this.camera.updateProjectionMatrix();
