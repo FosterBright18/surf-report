@@ -6,9 +6,21 @@
  *   - Iribarren number (surf similarity parameter) xi0 = tan(alpha) / sqrt(H0/L0)
  *   - Spilling / Plunging / Surging regimes modulated by tide stage & wind shear
  *   - Full wave lifecycle along X: forming -> hollow barrel pocket -> crashing lip
- *   - 1st Person (5'7" standing / crouched eye height), Side View, and Free Orbit
+ *   - 1st Person (5'7" standing / crouched eye height, riding out of the tube), Pocket, Side, and Orbit
  */
 const G_FT = 32.174;
+const FAR_X = 300; // Mesh reaches past the fog line so the sea meets the sky at a true horizon
+const FAR_Z = 330;
+const ORIGIN = [0, 0]; // stands in for a profile whose blend weight is zero
+
+/** sin/cos of the ripple phases that depend only on the profile parameter u. */
+function uTrig(u) {
+  return [Math.sin(u * 28), Math.cos(u * 28), Math.sin(u * 42), Math.cos(u * 42)];
+}
+
+function lerp(a, b, t) {
+  return a + (b - a) * t;
+}
 
 function smoothstep(e0, e1, x) {
   const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
@@ -45,6 +57,7 @@ export class WavePovRenderer {
     this.lastTime = 0;
     this.simTime = 0;
     this.playing = true;
+    this.frameDt = 0.016;
 
     // Scene handles
     this.geom = null;
@@ -56,9 +69,7 @@ export class WavePovRenderer {
     this.spSeed = [];
     this.board = null;
     this.boardState = {
-      x: -7.5,
-      u: 0.77,
-      vx: 0,
+      lead: 0, // Feet behind the peel line
       pos: null,
       fwd: null,
       normal: null
@@ -71,10 +82,9 @@ export class WavePovRenderer {
     this.lastPtr = { x: 0, y: 0 };
 
     // Grid resolution
-    this.NX = 144;
-    this.NU = 112;
-    this.X_MIN = -56;
-    this.X_MAX = 56;
+    this.NX = 176;
+    this.NU = 128;
+    this.buildGridLines();
     this.SPRAY_COUNT = 520;
 
     this.state = {
@@ -88,7 +98,7 @@ export class WavePovRenderer {
       chop: 0.16,
       weatherCode: 1,
       viewMode: "fpv",     // "fpv" | "side" | "orbit"
-      stance: "crouched",  // "crouched" (normal barrel stance, 3.25 ft eyes) | "standing" (5'7" 4.65 ft eyes)
+      stance: "crouched",  // "crouched" (barrel stance, 2.95 ft eyes) | "standing" (5'7", 4.65 ft eyes; ducks under low roofs)
       isMetric: false
     };
 
@@ -266,6 +276,7 @@ export class WavePovRenderer {
     const normals = new Float32Array(vertCount * 3);
     const foamAttr = new Float32Array(vertCount);
     const thickAttr = new Float32Array(vertCount);
+    const tubeAttr = new Float32Array(vertCount);
     const uvs = new Float32Array(vertCount * 2);
 
     const indices = [];
@@ -282,6 +293,7 @@ export class WavePovRenderer {
     this.geom.setAttribute("normal", new THREE.BufferAttribute(normals, 3));
     this.geom.setAttribute("aFoam", new THREE.BufferAttribute(foamAttr, 1));
     this.geom.setAttribute("aThick", new THREE.BufferAttribute(thickAttr, 1));
+    this.geom.setAttribute("aTube", new THREE.BufferAttribute(tubeAttr, 1));
     this.geom.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
     this.geom.setIndex(indices);
 
@@ -299,12 +311,15 @@ export class WavePovRenderer {
       vertexShader: `
         attribute float aFoam;
         attribute float aThick;
+        attribute float aTube;
         varying vec3 vWorldPos;
         varying vec3 vNormal;
         varying float vFoam;
         varying float vThick;
+        varying float vTube;
         varying vec2 vUv;
         void main() {
+          vTube = aTube;
           vFoam = aFoam;
           vThick = aThick;
           vUv = uv;
@@ -327,7 +342,8 @@ export class WavePovRenderer {
         varying vec3 vNormal;
         varying float vFoam;
         varying float vThick;
-        varying vec2 vUv;
+        varying float vTube; // 1 = inside the hollow barrel, 0 = open water
+        varying vec2 vUv;    // x: surface distance from the lip tip (ft), y: profile parameter u
 
         float hash(vec2 p) {
           p = fract(p * vec2(127.1, 311.7));
@@ -357,18 +373,35 @@ export class WavePovRenderer {
         }
 
         void main() {
+          // Tear the foaming lip edge into a ragged fringe (vUv.x = feet back from the lip tip)
+          float lipDist = abs(vUv.x);
+          if (lipDist < 0.45 && vThick < 0.2 && vFoam > 0.3) {
+            float tear = 0.7 * fbm(vec2(vWorldPos.x * 4.5, uTime * 1.3)) + 0.6 * noise(vec2(vWorldPos.x * 19.0, uTime * 2.6));
+            if (lipDist < (tear - 0.40) * 0.5 * smoothstep(0.3, 0.6, vFoam)) discard;
+          }
+
           vec3 N = normalize(gl_FrontFacing ? vNormal : -vNormal);
           vec3 V = normalize(cameraPosition - vWorldPos);
 
-          vec2 ripUv = vWorldPos.xz * 0.55;
-          float r1 = fbm(ripUv + vec2(0.0, -uTime * 1.15));
-          float r2 = fbm(ripUv * 2.4 + vec2(uTime * 0.35, -uTime * 0.85));
-          float r3 = noise(ripUv * 5.2 + vec2(-uTime * 0.4, -uTime * 1.4));
-          float microAmp = 0.12 + uChop * 0.28;
-          N = normalize(N + vec3((r1 - 0.5) * microAmp + (r3 - 0.5) * microAmp * 0.35, 0.0, (r2 - 0.5) * microAmp));
+          // Ripples follow the curling surface (x, surface distance) so nothing smears on steep water
+          vec2 surf = vec2(vWorldPos.x, vUv.x);
+          vec3 slopeDir = normalize(cross(vec3(1.0, 0.0, 0.0), N) + vec3(0.0, 1e-4, 0.0));
+          vec2 ripUv = surf * 0.55;
+          float r1 = fbm(ripUv + vec2(0.0, uTime * 0.85));
+          float r2 = fbm(ripUv * 2.4 + vec2(uTime * 0.35, uTime * 0.65));
+          float r3 = noise(ripUv * 5.2 + vec2(-uTime * 0.4, uTime * 1.1));
+          float calm = 1.0 - 0.55 * vTube; // offshore-groomed glass inside the tube
+          float microAmp = (0.12 + uChop * 0.28) * calm;
+          N = normalize(
+            N
+            + vec3((r1 - 0.5) * microAmp + (r3 - 0.5) * microAmp * 0.35, 0.0, 0.0)
+            + slopeDir * (r2 - 0.5) * microAmp
+          );
 
-          float faceLine = fbm(vec2(vWorldPos.x * 0.48, vUv.y * 16.0 - uTime * 1.85));
-          N = normalize(N + vec3((faceLine - 0.5) * 0.08 * (1.0 - vThick), 0.0, 0.0));
+          // Long flow lines drawn up the face and over the roof
+          float flow = fbm(vec2(vWorldPos.x * 1.15 + vUv.x * 0.42, vUv.x * 0.13 + uTime * 0.55));
+          float flowFine = fbm(vec2(vWorldPos.x * 3.4 + vUv.x * 1.15, vUv.x * 0.22 + uTime * 0.8));
+          N = normalize(N + vec3((flow - 0.5) * (0.08 * (1.0 - vThick) + 0.30 * vTube), 0.0, 0.0));
 
           vec3 cDeep = vec3(0.028, 0.125, 0.155);
           vec3 cTeal = vec3(0.195, 0.495, 0.575);
@@ -382,27 +415,41 @@ export class WavePovRenderer {
           waterCol = mix(waterCol, cMint, clamp(sss * 0.92, 0.0, 0.85));
 
           float diff = 0.40 + 0.60 * max(dot(N, normalize(vec3(0.32, 0.82, 0.50))), 0.0);
-          float pocketAO = mix(0.38, 1.0, smoothstep(-0.62, 0.36, N.y));
-          waterCol *= diff * pocketAO;
+          float pocketAO = mix(0.50, 1.0, smoothstep(-0.62, 0.36, N.y));
+          // Sunlight arriving THROUGH the water from behind the wave: the thinner the sheet, the
+          // brighter it glows, so the roof is a lit turquoise ceiling instead of a shadow
+          float through = exp(-1.9 * vThick) * smoothstep(0.590, 0.615, vUv.y) * (1.0 - smoothstep(-0.25, 0.45, N.y));
+          float streaks = 0.62 + 0.76 * (0.6 * flow + 0.4 * flowFine);
+          vec3 glowCol = mix(vec3(0.075, 0.430, 0.445), vec3(0.340, 0.830, 0.640), smoothstep(0.30, 0.95, through));
+          waterCol *= diff * mix(pocketAO, 1.0, 0.45 * vTube) * mix(1.0, 0.66 + 0.72 * (0.5 * flow + 0.5 * flowFine), vTube);
+          waterCol = mix(waterCol, glowCol * streaks, clamp(through * 1.25, 0.0, 0.92));
 
           float fresnel = pow(1.0 - max(dot(V, N), 0.0), 3.1);
           vec3 R = reflect(-V, N);
           float rUp = clamp(R.y, 0.0, 1.0);
           vec3 skyRefl = mix(uSkyHor, uSkyTop, pow(rUp, 0.58));
-          vec3 col = mix(waterCol, skyRefl, clamp(fresnel * 0.78 + 0.04, 0.0, 0.88));
+          // Inside the barrel the only sky to mirror is the open exit (+X); the rest is lit water
+          vec3 tubeRefl = mix(cTeal * 0.62, uSkyHor, smoothstep(0.80, 1.0, R.x) * 0.75);
+          skyRefl = mix(skyRefl, tubeRefl, vTube);
+          vec3 col = mix(waterCol, skyRefl, clamp(fresnel * 0.78 + 0.04, 0.0, 0.88) * (1.0 - 0.35 * vTube));
 
           vec3 H = normalize(uSunDir + V);
           float specSharp = pow(max(dot(N, H), 0.0), 130.0);
           float specBroad = pow(max(dot(N, H), 0.0), 22.0);
           col += vec3(1.0, 0.97, 0.88) * (specSharp * 0.95 + specBroad * 0.09);
 
-          vec2 fUv = vec2(vWorldPos.x * 0.36, vWorldPos.z * 0.34 - uTime * 1.15);
+          vec2 fUv = vec2(surf.x * 0.36, surf.y * 0.34 + uTime * 0.55);
           float fNoise = fbm(fUv * 1.7 + vec2(fbm(fUv * 0.9), 0.0) * 1.5);
-          float lacy = fbm(fUv * 5.2 + vec2(0.0, -uTime * 0.65));
-          float foamMask = smoothstep(0.22, 0.64, vFoam * 1.2 + (fNoise - 0.38) * 0.74 + (lacy - 0.48) * 0.34);
+          float lacy = fbm(fUv * 5.2 + vec2(0.0, uTime * 0.35));
+          // Fine bubble lace fades in only up close, where the coarse octaves would look like fog
+          float nearLace = (fbm(surf * vec2(7.5, 4.2) + vec2(fNoise * 3.0, uTime * 0.9)) - 0.47)
+            * smoothstep(26.0, 5.0, length(cameraPosition - vWorldPos));
+          float foamMask = smoothstep(0.22, 0.64, vFoam * 1.2 + (fNoise - 0.38) * 0.74 + (lacy - 0.48) * 0.34 + nearLace * 0.85);
           foamMask *= smoothstep(0.04, 0.24, vFoam);
 
-          vec3 foamCol = mix(vec3(0.76, 0.89, 0.92), vec3(0.98, 1.0, 1.0), clamp(0.45 + diff * 0.55, 0.0, 1.0));
+          float billow = clamp(0.40 + diff * 0.52 + (lacy - 0.5) * 0.75 + (fNoise - 0.45) * 0.45 + nearLace * 0.9, 0.0, 1.0);
+          vec3 foamCol = mix(vec3(0.52, 0.71, 0.77), vec3(0.98, 1.0, 1.0), billow);
+          foamCol *= mix(vec3(1.0), vec3(0.82, 0.96, 0.95), vTube); // shaded by the roof
           col = mix(col, foamCol, clamp(foamMask * 0.94, 0.0, 0.95));
 
           float dist = length(cameraPosition - vWorldPos);
@@ -657,79 +704,78 @@ export class WavePovRenderer {
   }
 
   /**
-   * Real wave-surface physics step for the surfboard:
-   * Samples the live evalSlice(x, u, t, hydro) surface directly at nose, tail,
-   * and side rails to compute exact contact position, real wave normal, and
-   * carving heading angle inside the hollow pocket just ahead of the crash.
+   * Where the surfer trims, as feet behind the peel line. Overhead plunging surf puts them deep
+   * under the roof; small or mushy waves put them on the clean face just ahead of the curl.
+   */
+  boardLead(hydro) {
+    const H = this.state.waveHeightFt;
+    const { formLen, tubeLen } = this.tubeStages(hydro);
+    // Commit to one line or the other: halfway would park their head right on the falling lip
+    const makeable = H >= 4.3 && hydro.plungeFac > 0.74;
+    return makeable ? formLen + tubeLen * lerp(0.42, 0.60, smoothstep(9, 16, H)) : -1.5;
+  }
+
+  /**
+   * Seats the board on the live wave surface. The surfer rides away from the collapsing section
+   * (+X), wave wall on the left, open shoulder ahead. The hull plane is fitted to surface samples
+   * at nose, tail and both rails, then lifted just enough that the concave face never cuts the deck.
    */
   stepBoardPhysics(dt) {
     if (!this.board || !this.THREE) return;
     const THREE = this.THREE;
     const hydro = this.computeHydrodynamics();
-    const t = this.simTime;
     const H = this.state.waveHeightFt;
+    const t = this.simTime;
+    const bs = this.boardState;
+    this.frameDt = dt;
 
-    // Position in the clean hollow barrel mouth (zero crashing-foam clipping!)
-    // verified against evalSlice coords: wall at z~4.5, lip overhead at y~7.4, board clear at z~7.9
-    const peelOffset = Math.sin(t * 0.25) * 4.5;
-    const pocketLead = 8.0 + Math.min(4.5, H * 0.48);
-    const targetX = peelOffset - pocketLead;
-    const targetU = H < 3.5 ? 0.765 : 0.775;
+    // Glide to a new trim spot while playing; snap when paused so knob edits show immediately
+    const k = this.playing && bs.pos ? 1 - Math.exp(-dt * 3.5) : 1;
+    bs.lead += (this.boardLead(hydro) - bs.lead) * k;
+    const bx = this.peelX(t) - bs.lead + Math.sin(t * 0.6) * 0.5;
 
-    // Smooth spring-damper horizontal glide tracking the live moving peel line
-    const stiffness = 14.0;
-    const damping = 5.6;
-    const ax = (targetX - this.boardState.x) * stiffness - this.boardState.vx * damping;
-    this.boardState.vx += ax * dt;
-    this.boardState.x += this.boardState.vx * dt;
-    this.boardState.u += (targetU - this.boardState.u) * Math.min(1, dt * 6.0);
+    // Lower concave pocket: a fixed fraction of the way from the tube wall out to the foot,
+    // breathing up and down the face as the surfer pumps
+    const deep = smoothstep(0, 12, bs.lead); // 0 on the open face, 1 in the tube
+    const outFrac = lerp(0.84, 0.66 - 0.06 * smoothstep(5, 9, H), deep) + Math.sin(t * 0.8) * 0.03;
+    const track = (x) => {
+      const F = this.sliceFrame(x, t, hydro);
+      return F.lineCurveZ + F.footZ * outFrac;
+    };
+    const half = 2.4;
+    const zC = track(bx);
+    const drift = Math.max(-0.10, Math.min(0.10, (track(bx + half) - track(bx - half)) / (2 * half)));
+    const zN = zC + drift * half;
+    const zT = zC - drift * half;
+    const at = (x, z) => new THREE.Vector3(x, this.surfaceAt(x, z, t, hydro)[1], z);
 
-    const bx = this.boardState.x;
-    const bu = this.boardState.u;
+    const nose = at(bx + half, zN);
+    const tail = at(bx - half, zT);
+    const fwd = nose.clone().sub(tail).normalize();
+    const railW = 0.6;
+    const wallRail = at(bx, zC - railW);
+    const outRail = at(bx, zC + railW);
+    const right = outRail.clone().sub(wallRail);
+    right.addScaledVector(fwd, -right.dot(fwd)).normalize();
+    const up = new THREE.Vector3().crossVectors(right, fwd).normalize();
 
-    // Sample exact wave surface frame at (bx, bu)
-    const dx = 1.6;
-    const du = 0.025;
-    const [zC, yC] = this.evalSlice(bx, bu, t, hydro);
-    const [zFwd, yFwd] = this.evalSlice(bx + dx, bu, t, hydro);
-    const [zBack, yBack] = this.evalSlice(bx - dx, bu, t, hydro);
-    const [zUp, yUp] = this.evalSlice(bx, bu - du, t, hydro);   // Higher up face toward lip
-    const [zDn, yDn] = this.evalSlice(bx, bu + du, t, hydro);   // Lower toward trough
+    // Lift so the hull rests on the highest contact point, with the rails biting slightly
+    const mid = nose.clone().add(tail).multiplyScalar(0.5);
+    let lift = -Infinity;
+    for (let ax = -2.6; ax <= 2.0; ax += 1.15) {
+      for (const az of [-0.62, 0, 0.62]) {
+        lift = Math.max(lift, at(bx + ax, zC + drift * ax + az).sub(mid).dot(up));
+      }
+    }
+    const pos = mid.addScaledVector(up, lift + 0.02);
 
-    const pC = new THREE.Vector3(bx, yC, zC);
-    const tangentX = new THREE.Vector3(2 * dx, yFwd - yBack, zFwd - zBack).normalize();
-    const tangentDown = new THREE.Vector3(0, yDn - yUp, zDn - zUp).normalize();
+    this.board.position.copy(pos);
+    this.board.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(fwd, up, right));
 
-    // True outward wave face normal (winding tangentDown x tangentX ALWAYS points
-    // from water into air even under an overhanging pitching lip — never flip!)
-    const surfNormal = new THREE.Vector3().crossVectors(tangentDown, tangentX).normalize();
-
-    // Carving straight into the hollow barrel arch (-X, matching the iconic wave-sim.html
-    // barrel perspective) with slight natural trim down the concave wall
-    const trimAngle = 0.14 + Math.sin(t * 1.1) * 0.04;
-    const boardFwd = tangentX.clone()
-      .negate()
-      .multiplyScalar(Math.cos(trimAngle))
-      .addScaledVector(tangentDown, Math.sin(trimAngle))
-      .normalize();
-
-    // Build exact orthonormal basis (local +X = boardFwd, local +Y = orthoUp, local +Z = right rail)
-    const boardRight = new THREE.Vector3().crossVectors(boardFwd, surfNormal).normalize();
-    const orthoUp = new THREE.Vector3().crossVectors(boardRight, boardFwd).normalize();
-
-    // Slight bank into the right rail (-Z wave wall when looking toward -X) for real rail hold
-    const rotMat = new THREE.Matrix4().makeBasis(boardFwd, orthoUp, boardRight);
-    const bankQuat = new THREE.Quaternion().setFromAxisAngle(boardFwd, 0.08);
-
-    // Seat board firmly into the water surface (hull kisses water without floating gap)
-    const boardPos = pC.clone().addScaledVector(orthoUp, 0.07);
-    this.board.position.copy(boardPos);
-    this.board.quaternion.setFromRotationMatrix(rotMat).premultiply(bankQuat);
-
-    this.boardState.pos = boardPos;
-    this.boardState.fwd = boardFwd;
-    this.boardState.normal = orthoUp;
-    this.boardState.right = boardRight;
+    bs.pos = pos;
+    bs.fwd = fwd;
+    bs.normal = up;
+    bs.right = right;
   }
 
   applyWeatherMood() {
@@ -758,99 +804,238 @@ export class WavePovRenderer {
     }
   }
 
-  evalSlice(x, u, t, hydro) {
+  /** Peel-line position along X: the lip starts pitching here; -X has broken, +X is open shoulder. */
+  peelX(t) {
+    return Math.sin(t * 0.25) * 4.5;
+  }
+
+  /**
+   * Lengths (ft) of the breaking stages behind the peel line. The hollow section scales with
+   * wave size and plunging strength, so a 10 ft slab holds a long tube and 2 ft surf barely curls.
+   */
+  tubeStages(hydro) {
     const H = this.state.waveHeightFt;
-    const peelOffset = Math.sin(t * 0.25) * 4.5;
-    const breakPhase = smoothstep(4.0, -28.0, x - peelOffset);
+    const formLen = 7 + 0.55 * H;
+    const tubeLen = (2 + 1.9 * H) * hydro.plungeFac * (0.72 + 0.28 * hydro.offshoreHold);
+    return { formLen, tubeLen, collapseLen: 9 + 0.6 * H };
+  }
+
+  /**
+   * Everything about the wave cross-section at one X station that does not depend on u.
+   * Three separate stages run down the line, so a landing lip never fills in the tube:
+   *   curl     - crest pitches forward (classic wave-sim.html hook)
+   *   thrown   - lip sheet falls to the trough, leaving a hollow almond tube behind it
+   *   collapse - roof caves in and becomes whitewater
+   */
+  sliceFrame(x, t, hydro) {
+    const H = this.state.waveHeightFt;
+    const s = this.peelX(t) - x;
+    const { formLen, tubeLen, collapseLen } = this.tubeStages(hydro);
+
+    const breakPhase = smoothstep(-4.0, 28.0, s);
+    const curl = smoothstep(-4.0, formLen + 2 + 0.4 * H, s);
+    const c = hydro.plungeFac * curl;
+    // The lip only lets go once the hook is fully formed (keeps both faces of the sheet apart)
+    const thrown =
+      smoothstep(formLen * 0.35, formLen + tubeLen * 0.5, s) *
+      smoothstep(0.55, 0.95, curl) *
+      smoothstep(0.55, 0.95, hydro.plungeFac);
+    const collapse =
+      smoothstep(formLen + tubeLen, formLen + tubeLen + collapseLen, s) * hydro.plungeFac;
+    const spill = hydro.spillFac * breakPhase;
+    const surge = hydro.surgeFac * breakPhase;
 
     const shoulderAmp = 0.22 + 0.78 * (1.0 - smoothstep(10.0, 50.0, x));
-    const lineCurveZ = Math.sin(x * 0.045) * 2.2 - x * 0.14;
-    const localH = H * shoulderAmp * (0.76 + 0.24 * Math.min(1, breakPhase * 1.4));
+    const h =
+      H * shoulderAmp * (0.76 + 0.24 * Math.min(1, breakPhase * 1.4)) * (1 - 0.26 * collapse);
 
-    const curlAmt = hydro.plungeFac * breakPhase;
-    const crashPhase = smoothstep(0.56, 0.94, breakPhase) * hydro.plungeFac;
-    const spillAmt = hydro.spillFac * breakPhase;
-    const surgeAmt = hydro.surgeFac * breakPhase;
+    const openFoot = Math.max(4.0, h * (1.42 - 0.34 * surge + 0.58 * spill));
+    const tubeFoot = h * (0.96 - 0.08 * thrown);
+    const hold = 0.16 * hydro.offshoreHold;
 
+    // Lip tip: hooks out, then falls along a ballistic arc to the trough
+    const drop = Math.pow(thrown, 1.5);
+    const lipZ = h * lerp(lerp(0.68 + hold, 1.1, thrown), 1.02, collapse);
+    const lipY = h * lerp(0.76 - 0.71 * drop, 0.10, collapse);
+
+    const farX = Math.exp(-(x * x) / 9025);
+
+    return {
+      x, t, H, h, c, farX, s, thrown, collapse, spill, surge, breakPhase,
+      lineCurveZ: Math.sin(x * 0.045) * 2.2 * Math.exp(-Math.pow(x / 130, 2)) - Math.max(-90, Math.min(90, x)) * 0.14,
+      backSlopeW: Math.max(6.2, h * (2.05 - 0.58 * c - 0.25 * surge + 0.45 * spill)),
+      footZ: lerp(openFoot, tubeFoot, c),
+      openFoot,
+      lipZ, lipY,
+      landing: smoothstep(0.62, 1.0, thrown) * c,
+      ripAmp: (0.24 + hydro.effChop * 1.15) * farX,
+      ripS1: Math.sin(x * 0.28 - t * 2.1),
+      ripC1: Math.cos(x * 0.28 - t * 2.1),
+      ripS2: Math.sin(x * 0.52 + t * 2.8),
+      ripC2: Math.cos(x * 0.52 + t * 2.8),
+      // Outer roof + inner tube Bezier controls
+      o1z: h * lerp(lerp(0.35, 0.52, thrown), 0.62, collapse),
+      o1y: h * lerp(lerp(1.0, 1.06, thrown), 1.0, collapse),
+      o2z: lerp(lipZ * 0.98, h * 1.02, collapse),
+      o2y: h * lerp(lerp(0.86, 0.85, thrown), 0.60, collapse),
+      i1z: h * lerp(lerp(0.12, 1.0, thrown), 0.55, collapse),
+      i1y: h * lerp(lerp(0.81, 1.62, thrown), 0.33, collapse),
+      i2z: h * lerp(lerp(-0.06, -0.72, thrown), 0.29, collapse),
+      i2y: h * lerp(0.06 * (1 - thrown), 0.06, collapse)
+    };
+  }
+
+  /** Open-ocean undulation, faded with distance so the coarse far grid stays flat and clean. */
+  seaY(F, z, rip, k, w, amp) {
+    const far = F.farX * Math.exp(-(z * z) / 7225);
+    if (far < 1e-4) return 0;
+    return (Math.sin(z * k - F.t * w) * amp + rip) * far;
+  }
+
+  evalSlice(x, u, t, hydro) {
+    return this.evalFrame(this.sliceFrame(x, t, hydro), u);
+  }
+
+  /**
+   * Point on the cross-section F at profile parameter u -> [z, y, foam, thickness].
+   * trig is uTrig(u), precomputed per grid row because this runs for every vertex every frame.
+   */
+  evalFrame(F, u, trig = uTrig(u)) {
+    const { x, t, H, h, c, thrown, collapse, spill, landing, footZ, lipZ, lipY } = F;
     const rip =
-      (Math.sin(x * 0.28 + u * 28 - t * 2.1) * 0.11 +
-        Math.cos(x * 0.52 - u * 42 + t * 2.8) * 0.07) *
-      (0.24 + hydro.effChop * 1.15);
+      ((F.ripS1 * trig[1] + F.ripC1 * trig[0]) * 0.11 + (F.ripC2 * trig[3] + F.ripS2 * trig[2]) * 0.07) * F.ripAmp;
+    const sheetRip = rip * Math.min(1, h / 8) * 0.12; // shared by both faces of the lip so they never cross
+
+    // Broken roof is lumpy tumbling whitewater, not a smooth cylinder
+    const boilBump =
+      collapse > 0.01
+        ? collapse * h * 0.055 * (Math.sin(x * 0.9 + u * 40 - t * 2.3) + Math.sin(x * 0.47 - u * 63 + t * 3.1))
+        : 0;
 
     let z = 0;
     let y = 0;
     let foam = 0;
     let thick = 1.0;
 
-    const backLen = Math.max(36, 30 + H * 2.2);
-    const troughLen = Math.max(36, 30 + H * 2.2);
-    const backSlopeW = Math.max(6.2, localH * (2.05 - 0.58 * curlAmt - 0.25 * surgeAmt + 0.45 * spillAmt));
-    const frontFootZ = Math.max(4.0, localH * (1.42 - 0.46 * curlAmt - 0.34 * surgeAmt + 0.58 * spillAmt));
-
-    const lipZ = curlAmt * localH * (0.68 + 0.16 * hydro.offshoreHold + 0.34 * crashPhase);
-    const lipY = localH * (1.0 - 0.24 * curlAmt - 0.68 * crashPhase);
-
     if (u <= 0.34) {
-      const f = u / 0.34;
-      z = -backLen + f * (backLen - backSlopeW);
-      y = Math.sin(z * 0.18 - t * 1.2) * (0.14 + H * 0.025) + rip * 0.7;
+      // Back of the wave out to the horizon (cells grow with distance)
+      const g = 1 - u / 0.34;
+      z = -F.backSlopeW - (0.16 * g + 0.84 * g * g * g) * FAR_Z;
+      y = this.seaY(F, z, rip * 0.7, 0.18, 1.2, 0.14 + H * 0.025);
       thick = 0.96;
     } else if (u <= 0.50) {
       const f = (u - 0.34) / 0.16;
-      const p0 = [-backSlopeW, 0];
-      const p1 = [-backSlopeW * 0.52, localH * (0.10 + 0.08 * spillAmt)];
-      const p2X = -backSlopeW * 0.26;
-      const p2Y = localH * 0.98;
-      const p3 = [0, localH];
-      [z, y] = bezier2(p0, p1, [p2X, p2Y], p3, f);
-      y += rip * (0.28 + 0.26 * (1 - f));
-      thick = 0.90 - Math.pow(f, 1.3) * (0.62 + 0.24 * curlAmt);
+      const bw = F.backSlopeW;
+      const y0 = this.seaY(F, -bw, 0, 0.18, 1.2, 0.14 + H * 0.025);
+      [z, y] = bezier2([-bw, y0], [-bw * 0.52, h * (0.10 + 0.08 * spill)], [-bw * 0.26, h * 0.98], [0, h], f);
+      y += rip * (0.28 + 0.26 * (1 - f)) + boilBump * f * f;
+      thick = 0.90 - Math.pow(f, 1.3) * (0.62 + 0.24 * c);
+      foam = smoothstep(0.55, 1.0, f) * collapse * 0.9;
     } else if (u <= 0.62) {
+      // Outer roof: crest -> razor lip tip
       const f = (u - 0.50) / 0.12;
-      const c = curlAmt;
-      const endZ = (frontFootZ * 0.28) * (1 - c) + lipZ * c;
-      const endY = (localH * 0.72) * (1 - c) + lipY * c;
-      const c1z = (frontFootZ * 0.12) * (1 - c) + (lipZ * (0.50 + 0.18 * crashPhase)) * c;
-      const c1y = localH * (0.97 * (1 - c) + (1.00 - 0.14 * crashPhase) * c);
-      const c2z = (frontFootZ * 0.24) * (1 - c) + (lipZ * 0.98) * c;
-      const c2y = localH * (0.85 * (1 - c) + (0.96 - 0.10 * c - 0.52 * crashPhase) * c);
-      [z, y] = bezier2([0, localH], [c1z, c1y], [c2z, c2y], [endZ, endY], f);
-      y = Math.max(0.08, y + rip * (0.18 - 0.12 * c));
-      thick = (0.40 + f * 0.16) * (1 - c) + Math.max(0.015, 0.11 - f * 0.09) * c;
-      const plungeFoam = smoothstep(0.55 - 0.35 * crashPhase, 1.0, f) * c * 0.96;
-      const crashFoam = crashPhase * (0.65 + 0.35 * f);
-      const spillFoam = (0.55 + 0.45 * (1 - f)) * spillAmt * 0.88;
-      foam = Math.max(plungeFoam, crashFoam, spillFoam);
+      const [oz, oy] = c >= 1 ? ORIGIN : bezier2([0, h], [F.openFoot * 0.12, h * 0.97], [F.openFoot * 0.24, h * 0.85], [F.openFoot * 0.28, h * 0.72], f);
+      const [cz, cy] = c <= 0 ? ORIGIN : bezier2([0, h], [F.o1z, F.o1y], [F.o2z, F.o2y], [lipZ, lipY], f);
+      z = lerp(oz, cz, c) + boilBump * 0.6 * f;
+      y = Math.max(0.05, lerp(oy, cy, c) + sheetRip * f + rip * 0.28 * (1 - f) * (1 - 0.7 * c) + boilBump * (1 - f * 0.6));
+      thick = lerp(0.40 + f * 0.16, Math.max(0.015, 0.13 - f * 0.115), smoothstep(0, 0.6, c));
+
+      // Whitewater lives on the lip edge; the rest of the sheet is glass until the roof caves in
+      const lipFoam = smoothstep(0.80 - 0.10 * thrown, 1.0, f) * c * (0.42 + 0.5 * thrown);
+      const curtainLace = smoothstep(0.25, 1.0, f) * thrown * c * 0.34;
+      const caveIn = smoothstep(0.0, 0.55, collapse + 0.22 * f * smoothstep(0.0, 0.2, collapse)) * 0.96;
+      const spillFoam = (0.55 + 0.45 * (1 - f)) * spill * 0.88;
+      foam = Math.max(lipFoam, curtainLace, caveIn, spillFoam);
     } else if (u <= 0.82) {
+      // Inner tube: lip tip -> ceiling -> concave wall -> foot
       const f = (u - 0.62) / 0.20;
-      const c = curlAmt;
-      const startZ = (frontFootZ * 0.28) * (1 - c) + lipZ * c;
-      const startY = (localH * 0.72) * (1 - c) + lipY * c;
-      const c1z = (frontFootZ * 0.54) * (1 - c) + (lipZ * (0.28 + 0.22 * crashPhase) - localH * 0.08 * c * (1 - crashPhase)) * c;
-      const c1y = localH * (0.34 * (1 - c) + (0.86 - 0.05 * c - 0.48 * crashPhase) * c);
-      const c2z = (frontFootZ * 0.78) * (1 - c) + (localH * (-0.06 + 0.35 * crashPhase) * c) * c;
-      const c2y = localH * (0.04 * (1 - c) + 0.06 * c);
-      [z, y] = bezier2([startZ, startY], [c1z, c1y], [c2z, c2y], [frontFootZ, 0], f);
-      y = Math.max(0.0, y + rip * (0.12 + 0.26 * f));
-      thick = (0.54 + f * 0.42) * (1 - c) + Math.min(0.95, 0.02 + Math.pow(f, 0.68) * 0.92) * c;
-      const impactBoil = smoothstep(0.55 - 0.35 * crashPhase, 1.0, f) * smoothstep(0.18, 0.95, breakPhase) * c;
-      const crashWall = crashPhase * (0.55 + 0.45 * (1 - f * 0.5));
-      const lipEdge = (1.0 - smoothstep(0.0, 0.14 + 0.25 * crashPhase, f)) * c * 0.94;
-      const spillCascade = (1.0 - smoothstep(0.15, 0.88, f)) * spillAmt * 0.82;
-      foam = Math.max(lipEdge, impactBoil * 0.90, crashWall * 0.92, spillCascade);
+      const [oz, oy] = c >= 1 ? ORIGIN : bezier2([F.openFoot * 0.28, h * 0.72], [F.openFoot * 0.54, h * 0.34], [F.openFoot * 0.78, h * 0.04], [F.openFoot, 0], f);
+      const [cz, cy] = c <= 0 ? ORIGIN : bezier2([lipZ, lipY], [F.i1z, F.i1y], [F.i2z, F.i2y], [h * (0.96 - 0.08 * thrown), 0], f);
+      z = lerp(oz, cz, c);
+      const footSea = f > 0.7 ? this.seaY(F, footZ, rip * 0.65, 0.20, 1.35, 0.12 + H * 0.02) * smoothstep(0.7, 1.0, f) : 0;
+      y = lerp(oy, cy, c) + sheetRip * (1 - f) + footSea;
+      y = f < 0.7 ? Math.max(0.0, y) : y;
+      thick = lerp(0.54 + f * 0.42, Math.min(0.95, 0.02 + f * Math.sqrt(Math.sqrt(f)) * 0.93), smoothstep(0, 0.6, c));
+
+      const lipEdge = (1.0 - smoothstep(0.0, 0.06 + 0.05 * thrown, f)) * c * (0.45 + 0.17 * thrown);
+      // Thin foam lines sucked off the trough and drawn up the lower wall
+      const wallLace = smoothstep(0.62, 1.0, f) * thrown * c * 0.17;
+      const caveIn = smoothstep(0.02, 0.5, collapse) * 0.95;
+      const spillCascade = Math.max(1.0 - smoothstep(0.15, 0.88, f), smoothstep(0.35, 0.9, F.breakPhase)) * spill * 0.82;
+      foam = Math.max(lipEdge, wallLace, caveIn, spillCascade);
+      if (f > 0.7) foam = Math.max(foam, this.troughFoam(F, z));
     } else {
-      const f = (u - 0.82) / 0.18;
-      z = frontFootZ + f * (troughLen - frontFootZ);
-      y = Math.sin(z * 0.20 - t * 1.35) * (0.12 + H * 0.02) + rip * 0.65;
+      // Trough and open water out to the horizon
+      const g = (u - 0.82) / 0.18;
+      z = footZ + (0.10 * g + 0.90 * g * g * g) * FAR_Z;
+      y = this.seaY(F, z, rip * 0.65, 0.20, 1.35, 0.12 + H * 0.02);
       thick = 0.96;
-      const whitewaterReach = (6.0 + localH * 1.8) * breakPhase * Math.max(curlAmt, spillAmt * 0.9);
-      const distFromFoot = z - frontFootZ;
-      if (whitewaterReach > 0.5 && distFromFoot < whitewaterReach) {
-        foam = (1.0 - distFromFoot / whitewaterReach) * 0.82 * breakPhase;
-      }
+      foam = this.troughFoam(F, z);
     }
 
-    return [z + lineCurveZ, y, foam, thick];
+    return [z + F.lineCurveZ, y, foam, thick];
+  }
+
+  /**
+   * Trough whitewater: a tight boil where the lip lands that sprays shoreward (never back
+   * into the tube floor), widening into a full bore once the roof has collapsed.
+   */
+  troughFoam(F, z) {
+    const { h, c, landing, collapse, spill, breakPhase, lipZ, footZ } = F;
+    let foam = 0;
+    if (landing > 0.01) {
+      const d = z - lipZ + h * 0.05 * (Math.sin(F.x * 1.3 + F.t) + Math.sin(F.x * 0.57 - F.t * 1.7));
+      const out = 1.5 + h * (0.35 + 0.5 * landing + 1.2 * collapse);
+      const fall = d < 0 ? Math.exp(-Math.pow(d / (0.10 * h + 0.15), 2)) : Math.max(0, 1 - d / out);
+      foam = landing * 0.92 * fall;
+    }
+    const bore = Math.max(collapse, spill * 0.9) * breakPhase;
+    const reach = (6.0 + h * 1.8) * bore;
+    if (reach > 0.5) {
+      foam = Math.max(foam, Math.max(0, 1 - Math.max(0, z - footZ) / reach) * 0.86 * Math.min(1, bore * 1.25));
+    }
+    return foam;
+  }
+
+  /** Lowest-wall/trough surface at world (x, z): bisects u where z rises monotonically. */
+  surfaceAt(x, zWorld, t, hydro) {
+    const F = this.sliceFrame(x, t, hydro);
+    let lo = 0.76;
+    let hi = 0.90;
+    for (let i = 0; i < 22; i++) {
+      const mid = (lo + hi) / 2;
+      if (this.evalFrame(F, mid)[0] < zWorld) lo = mid;
+      else hi = mid;
+    }
+    return this.evalFrame(F, (lo + hi) / 2);
+  }
+
+  /** Non-uniform grid: dense through the barrel, stretching to the horizon at both ends. */
+  buildGridLines() {
+    const xs = new Float32Array(this.NX + 1);
+    const nL = 26;
+    const nR = 34;
+    const nC = this.NX - nL - nR;
+    const X0 = -62;
+    const X1 = 14;
+    const step = (X1 - X0) / nC;
+    for (let i = 0; i <= nC; i++) xs[nL + i] = X0 + i * step;
+    const grow = (n, span) => (i) => {
+      const g = i / n;
+      return step * n * g + (span - step * n) * g * g * g;
+    };
+    const gl = grow(nL, FAR_X);
+    const gr = grow(nR, FAR_X);
+    for (let i = 1; i <= nL; i++) xs[nL - i] = X0 - gl(i);
+    for (let i = 1; i <= nR; i++) xs[nL + nC + i] = X1 + gr(i);
+
+    // Rows per profile band: [u0, u1, share]
+    const bands = [[0, 0.34, 18], [0.34, 0.5, 18], [0.5, 0.62, 26], [0.62, 0.82, 44], [0.82, 1, 22]];
+    const us = [0];
+    for (const [a, b, n] of bands) for (let i = 1; i <= n; i++) us.push(a + ((b - a) * i) / n);
+    this.gridX = xs;
+    this.gridU = Float64Array.from(us);
+    this.gridTrig = us.map(uTrig);
   }
 
   updateWave() {
@@ -859,96 +1044,180 @@ export class WavePovRenderer {
     const H = this.state.waveHeightFt;
     const t = this.simTime;
 
-    const posAttr = this.geom.attributes.position;
-    const fAttr = this.geom.attributes.aFoam;
-    const tAttr = this.geom.attributes.aThick;
-    const uvAttr = this.geom.attributes.uv;
+    const pos = this.geom.attributes.position.array;
+    const foamArr = this.geom.attributes.aFoam.array;
+    const thickArr = this.geom.attributes.aThick.array;
+    const tubeArr = this.geom.attributes.aTube.array;
+    const uv = this.geom.attributes.uv.array;
+    const nU = this.NU + 1;
+    const lipRow = 62; // grid row at u = 0.62 (lip tip): arc-length origin
 
     for (let ix = 0; ix <= this.NX; ix++) {
-      const fx = ix / this.NX;
-      const x = this.X_MIN + fx * (this.X_MAX - this.X_MIN);
-      for (let iu = 0; iu <= this.NU; iu++) {
-        const u = iu / this.NU;
-        const idx = ix * (this.NU + 1) + iu;
-        const [z, y, foam, thick] = this.evalSlice(x, u, t, hydro);
-        posAttr.setXYZ(idx, x, y, z);
-        fAttr.setX(idx, foam);
-        tAttr.setX(idx, thick);
-        uvAttr.setXY(idx, fx, u);
+      const x = this.gridX[ix];
+      const F = this.sliceFrame(x, t, hydro);
+      const base = ix * nU;
+      const enclosed = F.c * smoothstep(0.05, 0.6, F.thrown) * (1 - F.collapse);
+      const tipZ = F.lipZ + F.lineCurveZ + H * 0.1;
+      let arc = 0;
+      let arcAtLip = 0;
+      let pz = 0;
+      let py = 0;
+      for (let iu = 0; iu < nU; iu++) {
+        const [z, y, foam, thick] = this.evalFrame(F, this.gridU[iu], this.gridTrig[iu]);
+        const k = base + iu;
+        pos[k * 3] = x;
+        pos[k * 3 + 1] = y;
+        pos[k * 3 + 2] = z;
+        foamArr[k] = foam;
+        thickArr[k] = thick;
+        tubeArr[k] = this.gridU[iu] >= 0.62 ? enclosed * (1 - smoothstep(tipZ - H * 0.15, tipZ + 0.1, z)) : 0;
+        if (iu > 0) arc += Math.hypot(z - pz, y - py);
+        if (iu === lipRow) arcAtLip = arc;
+        uv[k * 2] = arc;
+        uv[k * 2 + 1] = this.gridU[iu];
+        pz = z;
+        py = y;
       }
+      // Surface distance (ft) from the lip tip, so foam and ripples follow the curl unstretched
+      for (let iu = 0; iu < nU; iu++) uv[(base + iu) * 2] -= arcAtLip;
     }
-    posAttr.needsUpdate = true;
-    fAttr.needsUpdate = true;
-    tAttr.needsUpdate = true;
-    uvAttr.needsUpdate = true;
+    this.geom.attributes.position.needsUpdate = true;
+    this.geom.attributes.aFoam.needsUpdate = true;
+    this.geom.attributes.aThick.needsUpdate = true;
+    this.geom.attributes.aTube.needsUpdate = true;
+    this.geom.attributes.uv.needsUpdate = true;
     this.geom.computeVertexNormals();
 
     this.waterMat.uniforms.uTime.value = t;
     this.waterMat.uniforms.uChop.value = hydro.effChop;
+    this.updateSpray(hydro, H, t);
+  }
 
+  /** Mist: feathers off the pitching lip, then bursts up where the thrown lip lands. */
+  updateSpray(hydro, H, t) {
     const sArr = this.spGeo.attributes.position.array;
     const sprayVis = Math.max(hydro.plungeFac, hydro.offshoreHold * 0.55);
     this.sprayPoints.visible = sprayVis > 0.04;
+    if (!this.sprayPoints.visible) return;
     this.spMat.opacity = Math.min(0.32, 0.16 + hydro.offshoreHold * 0.16) * sprayVis;
-    this.spMat.size = Math.min(0.68, 0.30 + H * 0.025 + hydro.offshoreHold * 0.14);
+    this.spMat.size = Math.min(0.46, 0.16 + H * 0.02 + hydro.offshoreHold * 0.08);
 
-    if (this.sprayPoints.visible) {
-      const peelOffset = Math.sin(t * 0.25) * 4.5;
-      const windDirZ = hydro.windNorm * (1.8 + Math.abs(hydro.windNorm) * 2.8);
-      for (let i = 0; i < this.SPRAY_COUNT; i++) {
-        const sd = this.spSeed[i];
-        const x = -34 + sd.xFrac * (34 + peelOffset - 2.0) + sd.jitterX;
-        const [lz, ly] = this.evalSlice(x, 0.62, t, hydro);
-        const life = (t * sd.speed + sd.phase) % 1;
-        const pz = lz + life * (sd.driftZ * 0.28 + windDirZ * 0.72);
-        const py = Math.max(
-          0.12,
-          ly + Math.sin(life * Math.PI) * (sd.arcY * 0.45 + hydro.offshoreHold * 1.1) - life * life * (H * 0.34 + 0.5)
-        );
-        sArr[i * 3] = x;
-        sArr[i * 3 + 1] = py;
-        sArr[i * 3 + 2] = pz;
+    const peel = this.peelX(t);
+    const { formLen, tubeLen, collapseLen } = this.tubeStages(hydro);
+    const span = formLen + tubeLen + collapseLen;
+    const windDirZ = hydro.windNorm * (1.8 + Math.abs(hydro.windNorm) * 2.8);
+    const fpv = this.state.viewMode === "fpv";
+    if (fpv) this.spMat.size *= 0.6;
+    const cam = this.camera.position;
+    for (let i = 0; i < this.SPRAY_COUNT; i++) {
+      const sd = this.spSeed[i];
+      const x = peel - 1 - sd.xFrac * span + sd.jitterX;
+      const F = this.sliceFrame(x, t, hydro);
+      const lz = F.lineCurveZ + lerp(F.openFoot * 0.28, F.lipZ, F.c);
+      const ly = lerp(F.h * 0.72, F.lipY, F.c);
+      const life = (t * sd.speed + sd.phase) % 1;
+      const burst = F.landing;
+      const pz = lz + life * (sd.driftZ * (0.28 + 0.5 * burst) + windDirZ * (0.72 - 0.55 * burst));
+      let py =
+        ly +
+        Math.sin(life * Math.PI) * (sd.arcY * (0.45 + burst * H * 0.11) + hydro.offshoreHold * 1.1 * (1 - burst)) -
+        life * life * (H * 0.34 + 0.5) * (1 - burst);
+      py = Math.max(0.12, py);
+      // Droplets right against the lens would read as giant bokeh discs in 1st Person
+      if (fpv && Math.hypot(x - cam.x, py - cam.y, pz - cam.z) < 5) py = -20;
+      sArr[i * 3] = x;
+      sArr[i * 3 + 1] = py;
+      sArr[i * 3 + 2] = pz;
+    }
+    this.spGeo.attributes.position.needsUpdate = true;
+  }
+
+  /** How tall the surfer can rise along standDir before their head meets the roof. */
+  headroom(base, standDir, eyeH, hydro, clearance) {
+    const F = this.sliceFrame(base.x, this.simTime, hydro);
+    const roof = [];
+    for (let i = 0; i <= 40; i++) roof.push(this.evalFrame(F, 0.62 + (0.16 * i) / 40));
+    const blocked = (e) => {
+      const y = base.y + standDir.y * e;
+      const z = base.z + standDir.z * e;
+      return roof.some(([rz, ry]) => {
+        const up = ry - y;
+        return Math.abs(rz - z) < 1.2 && up < clearance && up > -3 && ry > base.y + 1.2;
+      });
+    };
+    let lo = 1.7;
+    let hi = eyeH;
+    if (!blocked(hi) || F.c < 0.5) return hi;
+    for (let i = 0; i < 14; i++) {
+      const mid = (lo + hi) / 2;
+      if (blocked(mid)) hi = mid;
+      else lo = mid;
+    }
+    return lo;
+  }
+
+  /**
+   * Keeps the eye a head's width clear of the wall, ceiling and lip at its own X station:
+   * the surfer ducks and leans off the wall exactly as much as the tube demands.
+   */
+  clearEyeFromWave(eye, hydro, clearance) {
+    const F = this.sliceFrame(eye.x, this.simTime, hydro);
+    const pts = [];
+    for (let i = 0; i <= 56; i++) pts.push(this.evalFrame(F, 0.5 + (0.36 * i) / 56));
+    for (let pass = 0; pass < 6; pass++) {
+      let best = Infinity;
+      let bz = 0;
+      let by = 0;
+      for (const [z, y] of pts) {
+        const d = Math.hypot(eye.z - z, eye.y - y);
+        if (d < best) {
+          best = d;
+          bz = z;
+          by = y;
+        }
       }
-      this.spGeo.attributes.position.needsUpdate = true;
+      if (best >= clearance || best < 1e-4) break;
+      const push = (clearance - best) / best;
+      eye.z += (eye.z - bz) * push;
+      eye.y += (eye.y - by) * push;
     }
   }
 
   /**
-   * Places the 1st Person camera at exact 5'7" standing/crouched eye height ON the
-   * physically simulated surfboard inside the hollow pocket, pointing forward
-   * down the line with the curling wall & pitching lip framing the left side,
-   * the open barrel exit ahead, and the sculpted board nose visible below.
+   * 1st Person: 5'7" surfer's eyes over the board's sweet spot, looking down the line out of the
+   * barrel - wall on the left, roof overhead, lip falling on the right, board nose below.
    */
   updateFpvCamera() {
     if (!this.camera || !this.board || !this.boardState.pos) return;
     const THREE = this.THREE;
+    const { pos, fwd, normal } = this.boardState;
     const crouch = this.state.stance === "crouched";
-    const eyeH = crouch ? 2.95 : 4.25;
+    const eyeH = crouch ? 2.95 : 4.65;
+    const hydro = this.computeHydrodynamics();
 
-    const pos = this.boardState.pos;
-    const fwd = this.boardState.fwd;
-    // Lean subtly outward along the wave normal into the open barrel air pocket
-    const standDir = new THREE.Vector3(0, 1, 0)
-      .addScaledVector(this.boardState.normal, 0.34)
-      .normalize();
+    // Balance: body stacks between true vertical and the board's own deck normal
+    const standDir = new THREE.Vector3(0, 1, 0).addScaledVector(normal, 0.6).normalize();
+    const eye = pos.clone().addScaledVector(fwd, -1.7);
+    eye.addScaledVector(standDir, this.headroom(eye, standDir, eyeH, hydro, 1.0));
+    this.clearEyeFromWave(eye, hydro, 1.15);
+    // Knees absorb quick changes in headroom; snap when paused so edits show immediately
+    const offset = eye.sub(pos);
+    const bs = this.boardState;
+    if (this.playing && bs.eyeOffset) bs.eyeOffset.lerp(offset, 1 - Math.exp(-this.frameDt * 7));
+    else bs.eyeOffset = offset.clone();
+    eye.copy(pos).add(bs.eyeOffset);
+    this.camera.position.copy(eye);
 
-    const camPos = pos.clone()
-      .addScaledVector(fwd, -2.05)
-      .addScaledVector(standDir, eyeH);
-
-    this.camera.position.copy(camPos);
-
-    // Look straight into the arching barrel mouth (-X) slightly toward the concave wall (-Z = right)
-    // so at 60° FOV the curling lip frames overhead while the mint surfboard nose sits clearly below
-    const baseYaw = Math.atan2(fwd.z, fwd.x) + 0.10;
-    const lookYaw = baseYaw + this.fpvYaw;
-    const lookPitch = (crouch ? -0.05 : -0.22) + this.fpvPitch;
-    const lookDist = 16.0;
-
-    const tx = camPos.x + Math.cos(lookYaw) * Math.cos(lookPitch) * lookDist;
-    const ty = camPos.y + Math.sin(lookPitch) * lookDist;
-    const tz = camPos.z + Math.sin(lookYaw) * Math.cos(lookPitch) * lookDist;
-    this.camera.lookAt(tx, ty, tz);
+    // Riding the open face there is no roof to frame, so glance slightly toward the wave wall
+    const glance = this.boardState.lead > 4 ? 0 : -0.14 * (1 - Math.max(0, this.boardState.lead) / 4);
+    const yaw = Math.atan2(fwd.z, fwd.x) + glance + this.fpvYaw;
+    // Overhead tubes: lift the gaze so the roof arches through the top of the frame
+    const pitch = (crouch ? -0.13 : -0.31) + 0.055 * smoothstep(6, 10, this.state.waveHeightFt) + this.fpvPitch;
+    this.camera.lookAt(
+      eye.x + Math.cos(yaw) * Math.cos(pitch) * 16,
+      eye.y + Math.sin(pitch) * 16,
+      eye.z + Math.sin(yaw) * Math.cos(pitch) * 16
+    );
   }
 
   setPlaying(isPlaying) {
@@ -986,6 +1255,7 @@ export class WavePovRenderer {
       this.controls.enabled = false;
       this.fpvYaw = 0;
       this.fpvPitch = 0;
+      this.boardState.eyeOffset = null; // cut straight to the right eye height on entry
       this.stepBoardPhysics(0.016);
       this.updateFpvCamera();
       return;
@@ -1016,15 +1286,16 @@ export class WavePovRenderer {
     if (!this.ready) return;
 
     this.applyWeatherMood();
-    this.updateWave();
     this.stepBoardPhysics(0.016);
 
     if (prevMode !== this.state.viewMode) {
       this.applyViewMode(this.state.viewMode);
+    } else if (this.state.viewMode === "fpv") {
+      this.updateFpvCamera(); // any knob or stance change can move the eye, even while paused
     } else if (prevH !== this.state.waveHeightFt && this.state.viewMode !== "orbit") {
-      if (this.state.viewMode === "fpv") this.updateFpvCamera();
-      else this.applyViewMode(this.state.viewMode);
+      this.applyViewMode(this.state.viewMode);
     }
+    this.updateWave();
   }
 
   resize() {
