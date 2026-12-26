@@ -764,6 +764,10 @@ canvas {
 /* =========================================================================
    FULLSCREEN 5'7" SURFER POV WAVE VISUALIZER
    ========================================================================= */
+body.pov-open {
+  overflow: hidden;
+}
+
 .pov-overlay {
   position: fixed;
   inset: 0;
@@ -943,19 +947,157 @@ canvas {
   font-size: 0.9rem;
 }
 
+/* Floating coastal-physics knob panel anchored cleanly below .pov-hud-top at every width */
+.pov-controls {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 24px;
+  z-index: 10;
+  width: 266px;
+  max-height: calc(100vh - 190px);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  background: rgba(11, 42, 48, 0.78);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 12px;
+  font-size: 11.5px;
+  color: #f0f9fa;
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+.pov-controls.collapsed {
+  opacity: 0;
+  pointer-events: none;
+  transform: translateX(-14px);
+}
+
+.pov-ctrl-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding-bottom: 4px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.pov-ctrl-title {
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: #ffffff;
+}
+
+.pov-ctrl-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pov-ctrl-row label {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-weight: 600;
+  font-size: 11.5px;
+  color: rgba(240, 249, 250, 0.92);
+}
+
+.pov-ctrl-row label span {
+  color: var(--green);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.pov-ctrl-row input[type="range"] {
+  width: 100%;
+  accent-color: var(--green);
+  cursor: pointer;
+  height: 14px;
+}
+
+.pov-telemetry {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  background: rgba(6, 22, 28, 0.56);
+  border-radius: 6px;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: rgba(240, 249, 250, 0.88);
+}
+
+.pov-ctrl-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.pov-mini-btn {
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  color: #f0f9fa;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 6px 8px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.pov-mini-btn:hover {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.pov-mini-btn.active {
+  background: var(--green);
+  border-color: var(--green);
+  color: #0b2a30;
+}
+
+.pov-bottom-tags {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pov-source-tag {
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: rgba(240, 249, 250, 0.82);
+  background: rgba(11, 42, 48, 0.56);
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+
 .pov-hud-bottom {
   position: absolute;
   bottom: 0;
   left: 0;
   right: 0;
   z-index: 10;
-  padding: 20px 32px 24px 26px;
+  padding: 16px 30px 20px 24px;
   display: flex;
   justify-content: space-between;
   align-items: flex-end;
   gap: 20px;
   flex-wrap: wrap;
-  background: linear-gradient(0deg, rgba(11, 42, 48, 0.82) 0%, rgba(11, 42, 48, 0) 100%);
+  background: linear-gradient(0deg, rgba(11, 42, 48, 0.78) 0%, rgba(11, 42, 48, 0) 100%);
+  pointer-events: none;
+}
+
+.pov-hud-bottom > * {
+  pointer-events: auto;
 }
 
 .pov-slider-group {

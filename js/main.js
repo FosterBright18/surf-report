@@ -3,7 +3,7 @@ import { MarineApiClient } from "./marineApiClient.js?v=tidefix1";
 import { SurfAnalyticsEngine } from "./surfAnalyticsEngine.js?v=tidefix1";
 import { ChartRenderer } from "./chartRenderer.js";
 import { SurfCamsData } from "./surfCamsData.js";
-import { WavePovRenderer } from "./wavePovRenderer.js?v=physboard2";
+import { WavePovRenderer } from "./wavePovRenderer.js?v=waveknobs2";
 
 /**
  * Orchestrates spot selection, unit toggling, instant 0ms chart rendering,
@@ -25,7 +25,7 @@ export class AppController {
 
     this.lastAnalysis = null;
     this.lastSlot = null;
-    this.povOverrideFt = null;
+    this.povOverrides = {};
     this.povRenderer = new WavePovRenderer(document.getElementById("wavePovContainer"));
 
     this.bindEvents();
@@ -128,9 +128,10 @@ export class AppController {
     const loadingText = document.getElementById("povLoadingText");
 
     const openPov = async () => {
-      this.povOverrideFt = null;
+      this.povOverrides = {};
       overlay.classList.add("open");
       overlay.setAttribute("aria-hidden", "false");
+      document.body.classList.add("pov-open");
       if (!this.povRenderer.ready) {
         loadingEl.classList.add("visible");
       }
@@ -139,6 +140,9 @@ export class AppController {
       });
       if (!ok) return;
       loadingEl.classList.remove("visible");
+      this.povRenderer.setPlaying(true);
+      document.getElementById("btnPovPlay").textContent = "Pause";
+      document.getElementById("btnPovPlay").classList.remove("active");
       this.syncWavePov();
       this.povRenderer.applyViewMode(this.povRenderer.state.viewMode);
       this.povRenderer.start();
@@ -146,6 +150,7 @@ export class AppController {
     const closePov = () => {
       overlay.classList.remove("open");
       overlay.setAttribute("aria-hidden", "true");
+      document.body.classList.remove("pov-open");
       this.povRenderer.stop();
       if (document.fullscreenElement) {
         document.exitFullscreen().catch(() => {});
@@ -169,6 +174,14 @@ export class AppController {
       }
     });
 
+    const controlsPanel = document.getElementById("povControls");
+    const controlsToggleBtn = document.getElementById("btnPovControlsToggle");
+    controlsToggleBtn.classList.add("active");
+    controlsToggleBtn.addEventListener("click", () => {
+      const hidden = controlsPanel.classList.toggle("collapsed");
+      controlsToggleBtn.classList.toggle("active", !hidden);
+    });
+
     const modeButtons = document.querySelectorAll("[data-pov-mode]");
     modeButtons.forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -187,13 +200,33 @@ export class AppController {
       stanceBtn.classList.toggle("active", next === "crouched");
     });
 
-    document.getElementById("povHeightSlider").addEventListener("input", (e) => {
-      this.povOverrideFt = parseFloat(e.target.value);
-      this.syncWavePov();
+    const playBtn = document.getElementById("btnPovPlay");
+    playBtn.addEventListener("click", () => {
+      const next = !this.povRenderer.playing;
+      this.povRenderer.setPlaying(next);
+      playBtn.textContent = next ? "Pause" : "Play";
+      playBtn.classList.toggle("active", !next);
     });
 
+    document.getElementById("btnPovResetCam").addEventListener("click", () => {
+      this.povRenderer.resetCamera();
+    });
+
+    const bindKnob = (id, key) => {
+      document.getElementById(id).addEventListener("input", (e) => {
+        this.povOverrides[key] = parseFloat(e.target.value);
+        this.syncWavePov();
+      });
+    };
+    bindKnob("povHeightSlider", "waveHeightFt");
+    bindKnob("povPeriodSlider", "periodS");
+    bindKnob("povSlopeSlider", "slope");
+    bindKnob("povWindSlider", "windKt");
+    bindKnob("povTideSlider", "tide");
+    bindKnob("povChopSlider", "chop");
+
     document.getElementById("btnPovResetLive").addEventListener("click", () => {
-      this.povOverrideFt = null;
+      this.povOverrides = {};
       this.syncWavePov();
     });
   }
@@ -201,28 +234,37 @@ export class AppController {
   syncWavePov() {
     if (!this.lastAnalysis || !this.lastSlot) return;
     const liveFt = Number(((this.lastAnalysis.minFaceFt + this.lastAnalysis.maxFaceFt) / 2).toFixed(1));
-    const activeFt = this.povOverrideFt !== null ? this.povOverrideFt : liveFt;
+    const livePeriod = Number(this.lastSlot.swellPeriodS);
 
     // Derive signed offshore (<0) vs onshore (>0) wind in knots from live wind angle
     const windKtMag = this.lastAnalysis.windMph * 0.868976;
     const offDiff = SurfAnalyticsEngine.angularDiff(this.lastSlot.windDir, this.currentSpot.offshoreWindDeg);
-    const windKtSigned = -Math.cos((offDiff * Math.PI) / 180) * windKtMag;
-    const tideNorm = Math.max(0, Math.min(1, (this.lastAnalysis.tideInfo.heightFt - 0.2) / 4.2));
-    const slope = WavePovRenderer.estimateSlopeFromBottom(this.currentSpot.bottomType);
-    const baseChop =
+    const liveWindKt = Math.max(-25, Math.min(25, Math.round(-Math.cos((offDiff * Math.PI) / 180) * windKtMag)));
+    const liveTide = Math.max(0, Math.min(1, Number(((this.lastAnalysis.tideInfo.heightFt - 0.2) / 4.2).toFixed(2))));
+    const liveSlope = WavePovRenderer.estimateSlopeFromBottom(this.currentSpot.bottomType);
+    const liveChop =
       this.lastAnalysis.windLabel === "Glassy" ? 0.06
       : this.lastAnalysis.windLabel === "Offshore" ? 0.12
       : 0.24;
+
+    const ov = this.povOverrides || {};
+    const activeFt = ov.waveHeightFt !== undefined ? ov.waveHeightFt : liveFt;
+    const activePeriod = ov.periodS !== undefined ? ov.periodS : livePeriod;
+    const activeSlope = ov.slope !== undefined ? ov.slope : liveSlope;
+    const activeWindKt = ov.windKt !== undefined ? ov.windKt : liveWindKt;
+    const activeTide = ov.tide !== undefined ? ov.tide : liveTide;
+    const activeChop = ov.chop !== undefined ? ov.chop : liveChop;
+    const hasOverride = Object.keys(ov).length > 0;
 
     this.povRenderer.updateState({
       spotName: this.currentSpot.name,
       region: this.currentSpot.region,
       waveHeightFt: activeFt,
-      periodS: this.lastSlot.swellPeriodS,
-      slope,
-      windKt: windKtSigned,
-      tide: tideNorm,
-      chop: baseChop,
+      periodS: activePeriod,
+      slope: activeSlope,
+      windKt: activeWindKt,
+      tide: activeTide,
+      chop: activeChop,
       weatherCode: this.lastSlot.weatherCode,
       isMetric: this.isMetric
     });
@@ -234,13 +276,30 @@ export class AppController {
       regimeEl.className = `pov-regime-pill ${hydro.regimeClass}`;
     }
 
-    const slider = document.getElementById("povHeightSlider");
-    slider.value = String(activeFt);
+    const telEl = document.getElementById("povTelPhysics");
+    if (telEl) {
+      telEl.textContent = `ξ₀ ${hydro.xi0.toFixed(2)} · H₀/L₀ ${hydro.steepness.toFixed(3)}`;
+    }
+
+    // Sync all 6 knob positions + formatted labels
+    document.getElementById("povHeightSlider").value = String(activeFt);
+    document.getElementById("povPeriodSlider").value = String(activePeriod);
+    document.getElementById("povSlopeSlider").value = String(activeSlope);
+    document.getElementById("povWindSlider").value = String(activeWindKt);
+    document.getElementById("povTideSlider").value = String(activeTide);
+    document.getElementById("povChopSlider").value = String(activeChop);
 
     const htStr = this.isMetric
       ? `${(activeFt * 0.3048).toFixed(1)} m`
       : `${activeFt.toFixed(1)} ft`;
     document.getElementById("povSliderVal").textContent = htStr;
+    document.getElementById("povPeriodVal").textContent = `${activePeriod.toFixed(1)} s`;
+    document.getElementById("povSlopeVal").textContent = `${activeSlope.toFixed(3)} (1:${Math.round(1 / activeSlope)})`;
+    const wDir = activeWindKt < -1 ? "Off" : activeWindKt > 1 ? "On" : "Calm";
+    document.getElementById("povWindVal").textContent = `${activeWindKt > 0 ? "+" : ""}${Math.round(activeWindKt)} kt (${wDir})`;
+    const tLbl = activeTide < 0.34 ? "Low" : activeTide > 0.66 ? "High" : "Mid";
+    document.getElementById("povTideVal").textContent = `${tLbl} (${activeTide.toFixed(2)})`;
+    document.getElementById("povChopVal").textContent = activeChop.toFixed(2);
 
     const relEl = document.getElementById("povRelScale");
     if (relEl) {
@@ -254,17 +313,22 @@ export class AppController {
         : "XXL / Triple+";
     }
 
-    const tag = this.povOverrideFt !== null ? `${htStr} preview` : `${this.lastAnalysis.minFaceFt}–${this.lastAnalysis.maxFaceFt} ft live`;
+    const srcEl = document.getElementById("povSourceTag");
+    if (srcEl) {
+      srcEl.textContent = hasOverride ? "Custom Knob Override" : "Synced to Live Analysis";
+    }
+
+    const tag = hasOverride ? `${htStr} custom` : `${this.lastAnalysis.minFaceFt}–${this.lastAnalysis.maxFaceFt} ft live`;
     document.getElementById("povSpotHeading").textContent = `${this.currentSpot.name} · ${tag}`;
 
-    const windStr = this.isMetric
-      ? `${Math.round(this.lastSlot.windSpeedKmh)} km/h ${this.lastAnalysis.windLabel}`
-      : `${Math.round(this.lastAnalysis.windMph)} mph ${this.lastAnalysis.windLabel}`;
+    const windMeta = this.isMetric
+      ? `${Math.round(Math.abs(activeWindKt) * 1.852)} km/h ${wDir}`
+      : `${Math.round(Math.abs(activeWindKt) * 1.15078)} mph ${wDir}`;
     const wtStr = this.isMetric
       ? `${(((this.lastSlot.waterTempF - 32) * 5) / 9).toFixed(1)}°C Water`
       : `${Math.round(this.lastSlot.waterTempF)}°F Water`;
     document.getElementById("povLiveMeta").textContent =
-      `ξ₀ ${hydro.xi0.toFixed(2)} · ${this.lastSlot.swellPeriodS}s Period · ${windStr} · ${wtStr}`;
+      `ξ₀ ${hydro.xi0.toFixed(2)} · ${activePeriod.toFixed(1)}s Period · ${windMeta} · ${wtStr}`;
   }
 
   renderSpotList() {
@@ -298,7 +362,7 @@ export class AppController {
 
       row.addEventListener("click", () => {
         this.currentSpot = spot;
-        this.povOverrideFt = null;
+        this.povOverrides = {};
         this.renderSpotList();
         this.loadSpot(spot, false);
         document.getElementById("mainDrawer").classList.remove("open");

@@ -44,6 +44,7 @@ export class WavePovRenderer {
     this.rafId = null;
     this.lastTime = 0;
     this.simTime = 0;
+    this.playing = true;
 
     // Scene handles
     this.geom = null;
@@ -292,7 +293,7 @@ export class WavePovRenderer {
         uSkyTop: { value: skyZenith },
         uSkyHor: { value: skyHorizon },
         uFogColor: { value: skyHorizon },
-        uFogDensity: { value: 0.0105 },
+        uFogDensity: { value: 0.0082 },
         uChop: { value: this.state.chop }
       },
       vertexShader: `
@@ -468,9 +469,10 @@ export class WavePovRenderer {
     });
     window.addEventListener("pointermove", (e) => {
       if (!this.fpvDragging || this.state.viewMode !== "fpv") return;
-      this.fpvYaw = Math.max(-1.6, Math.min(1.6, this.fpvYaw - (e.clientX - this.lastPtr.x) * 0.0045));
+      this.fpvYaw = Math.max(-2.6, Math.min(2.6, this.fpvYaw - (e.clientX - this.lastPtr.x) * 0.0045));
       this.fpvPitch = Math.max(-0.45, Math.min(0.65, this.fpvPitch - (e.clientY - this.lastPtr.y) * 0.0045));
       this.lastPtr = { x: e.clientX, y: e.clientY };
+      if (!this.playing) this.updateFpvCamera();
     });
     window.addEventListener("pointerup", () => {
       this.fpvDragging = false;
@@ -670,7 +672,7 @@ export class WavePovRenderer {
     // Position strictly inside the hollow curling pocket (breakPhase ~ 0.35-0.46)
     // right ahead of the crashing lip (-X crashes, +X peels open toward shoulder!)
     const peelOffset = Math.sin(t * 0.25) * 4.5;
-    const pocketLead = 5.5 + Math.min(6.0, H * 0.55);
+    const pocketLead = 7.2 + Math.min(5.0, H * 0.48);
     const targetX = peelOffset - pocketLead;
     // Lower concave transition curve where fins hold cleanly
     const targetU = H < 3.5 ? 0.755 : 0.78;
@@ -736,16 +738,18 @@ export class WavePovRenderer {
     const overcast = wc >= 3 && wc <= 49;
     const stormy = wc >= 50;
 
+    // Preserve the crisp, luminous sky & backlit ocean mood from wave-sim.html
+    // with only subtle atmospheric shifts for overcast/stormy conditions.
     if (stormy) {
-      this.skyMat.uniforms.uTop.value.set("#284354");
-      this.skyMat.uniforms.uHor.value.set("#77909c");
-      this.scene.fog.color.set("#77909c");
-      this.waterMat.uniforms.uFogColor.value.set("#77909c");
+      this.skyMat.uniforms.uTop.value.set("#365d73");
+      this.skyMat.uniforms.uHor.value.set("#95b2be");
+      this.scene.fog.color.set("#95b2be");
+      this.waterMat.uniforms.uFogColor.value.set("#95b2be");
     } else if (overcast) {
-      this.skyMat.uniforms.uTop.value.set("#446b80");
-      this.skyMat.uniforms.uHor.value.set("#a2bcc7");
-      this.scene.fog.color.set("#a2bcc7");
-      this.waterMat.uniforms.uFogColor.value.set("#a2bcc7");
+      this.skyMat.uniforms.uTop.value.set("#42748f");
+      this.skyMat.uniforms.uHor.value.set("#b1cfd9");
+      this.scene.fog.color.set("#b1cfd9");
+      this.waterMat.uniforms.uFogColor.value.set("#b1cfd9");
     } else {
       this.skyMat.uniforms.uTop.value.set("#3b738f");
       this.skyMat.uniforms.uHor.value.set("#b8d9e2");
@@ -945,6 +949,24 @@ export class WavePovRenderer {
     this.camera.lookAt(tx, ty, tz);
   }
 
+  setPlaying(isPlaying) {
+    this.playing = Boolean(isPlaying);
+    if (this.playing) this.lastTime = performance.now();
+  }
+
+  resetCamera() {
+    this.applyViewMode(this.state.viewMode);
+  }
+
+  updatePocketCamera() {
+    if (!this.camera || !this.controls) return;
+    const H = this.state.waveHeightFt;
+    const peelOffset = Math.sin(this.simTime * 0.25) * 4.5;
+    const eyeY = Math.max(1.8, Math.min(4.8, 1.3 + H * 0.28)) + (this.playing ? Math.sin(this.simTime * 1.6) * 0.12 : 0);
+    this.camera.position.set(peelOffset - 1.5, eyeY, Math.max(4.8, H * 0.68 + 1.8));
+    this.controls.target.set(peelOffset - 24, H * 0.48, -0.3);
+  }
+
   applyViewMode(mode) {
     this.state.viewMode = mode;
     if (!this.ready) return;
@@ -969,17 +991,18 @@ export class WavePovRenderer {
 
     this.controls.enabled = true;
     const peelOffset = Math.sin(this.simTime * 0.25) * 4.5;
-    const bx = peelOffset - (5.5 + Math.min(6.0, H * 0.55));
-    if (mode === "side") {
-      // Clean 3/4 side-pocket profile showing the FULL 6'0" board seated flush in the
-      // lower concave pocket, with the hollow lip curling & crashing right behind the tail!
-      const sideDist = Math.max(17.5, 13 + H * 1.48);
-      this.camera.position.set(bx + 11.5, Math.max(4.4, H * 0.56 + 1.8), sideDist);
-      this.controls.target.set(bx - 2.0, Math.max(1.4, H * 0.40), 2.2);
+    if (mode === "pocket") {
+      // Exact wave-sim.html hollow barrel pocket view looking straight into the curling lip & crash
+      this.updatePocketCamera();
+    } else if (mode === "side") {
+      // Exact wave-sim.html barrel side profile showing the open tube peeling into the crashing far side
+      const dist = Math.max(20, 14 + H * 1.45);
+      this.camera.position.set(peelOffset + dist * 0.96, Math.max(3.6, H * 0.52 + 1.2), Math.max(10, H * 0.88 + 4));
+      this.controls.target.set(peelOffset - 14, H * 0.40, 2.2);
     } else {
       const dist = Math.max(24, 16 + H * 1.6);
-      this.camera.position.set(peelOffset + dist * 0.45, Math.max(9, H * 0.95 + 4), dist * 0.98);
-      this.controls.target.set(peelOffset - 6, H * 0.36, 2.0);
+      this.camera.position.set(peelOffset + dist * 0.55, Math.max(9, H * 0.95 + 4), dist * 0.98);
+      this.controls.target.set(peelOffset - 10, H * 0.36, 1.5);
     }
     this.controls.update();
   }
@@ -1020,12 +1043,17 @@ export class WavePovRenderer {
       if (!this.ready) return;
       const dt = Math.min(0.05, (now - this.lastTime) / 1000);
       this.lastTime = now;
-      this.simTime += dt;
-      this.updateWave();
-      this.stepBoardPhysics(dt);
-      if (this.state.viewMode === "fpv") {
-        this.updateFpvCamera();
-      } else {
+      if (this.playing) {
+        this.simTime += dt;
+        this.updateWave();
+        this.stepBoardPhysics(dt);
+        if (this.state.viewMode === "fpv") {
+          this.updateFpvCamera();
+        } else if (this.state.viewMode === "pocket") {
+          this.updatePocketCamera();
+        }
+      }
+      if (this.state.viewMode !== "fpv") {
         this.controls.update();
       }
       this.renderer.render(this.scene, this.camera);

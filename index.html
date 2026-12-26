@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Swell — Surf Report, Live Cams &amp; 5'7" Wave View</title>
-  <link rel="stylesheet" href="./styles.css?v=physboard2" />
+  <link rel="stylesheet" href="./styles.css?v=waveknobs2" />
   <script type="importmap">
     {
       "imports": {
@@ -357,23 +357,62 @@
 
       <div class="pov-actions">
         <button class="pov-btn active" data-pov-mode="fpv" id="btnModeFpv">1st Person</button>
-        <button class="pov-btn" data-pov-mode="side" id="btnModeSide">Side View</button>
+        <button class="pov-btn" data-pov-mode="pocket" id="btnModePocket">Pocket</button>
+        <button class="pov-btn" data-pov-mode="side" id="btnModeSide">Side</button>
         <button class="pov-btn" data-pov-mode="orbit" id="btnModeOrbit">Orbit</button>
         <button class="pov-btn" id="btnToggleStance">5'7" Stand</button>
+        <button class="pov-btn" id="btnPovControlsToggle" title="Toggle Physics Knobs">Knobs</button>
         <button class="pov-btn" id="btnPovFullscreen" title="Browser Fullscreen">⛶ Fullscreen</button>
         <button class="pov-btn pov-close" id="btnCloseWavePov" title="Close (Esc)">✕</button>
       </div>
+
+      <aside class="pov-controls" id="povControls">
+        <div class="pov-ctrl-head">
+          <span class="pov-ctrl-title">Wave Physics</span>
+          <button type="button" class="pov-reset-link" id="btnPovResetLive">Use Live Forecast</button>
+        </div>
+
+        <div class="pov-ctrl-row">
+          <label for="povHeightSlider">Wave Height (H₀) <span id="povSliderVal">3.5 ft</span></label>
+          <input type="range" id="povHeightSlider" min="1" max="16" step="0.5" value="3.5" />
+        </div>
+        <div class="pov-ctrl-row">
+          <label for="povPeriodSlider">Swell Period (T) <span id="povPeriodVal">12.0 s</span></label>
+          <input type="range" id="povPeriodSlider" min="6" max="18" step="0.5" value="12" />
+        </div>
+        <div class="pov-ctrl-row">
+          <label for="povSlopeSlider">Bathymetry Slope (tan α) <span id="povSlopeVal">0.065 (1:15)</span></label>
+          <input type="range" id="povSlopeSlider" min="0.02" max="0.16" step="0.005" value="0.065" />
+        </div>
+        <div class="pov-ctrl-row">
+          <label for="povWindSlider">Local Wind <span id="povWindVal">-8 kt (Off)</span></label>
+          <input type="range" id="povWindSlider" min="-25" max="25" step="1" value="-8" />
+        </div>
+        <div class="pov-ctrl-row">
+          <label for="povTideSlider">Tide Stage <span id="povTideVal">Mid (0.50)</span></label>
+          <input type="range" id="povTideSlider" min="0" max="1" step="0.05" value="0.5" />
+        </div>
+        <div class="pov-ctrl-row">
+          <label for="povChopSlider">Wind Chop <span id="povChopVal">0.15</span></label>
+          <input type="range" id="povChopSlider" min="0" max="1" step="0.02" value="0.15" />
+        </div>
+
+        <div class="pov-telemetry">
+          <span id="povTelPhysics">ξ₀ 1.10 · H₀/L₀ 0.010</span>
+          <span class="pov-regime-pill" id="povRegimeBadge">Plunging</span>
+        </div>
+
+        <div class="pov-ctrl-actions">
+          <button type="button" class="pov-mini-btn" id="btnPovPlay">Pause</button>
+          <button type="button" class="pov-mini-btn" id="btnPovResetCam">Reset Cam</button>
+        </div>
+      </aside>
     </div>
 
     <div class="pov-hud-bottom">
-      <div class="pov-slider-group">
-        <label for="povHeightSlider">
-          Wave Face Height: <strong id="povSliderVal">3.5 ft</strong>
-          <span class="pov-rel-tag" id="povRelScale">Waist–Chest</span>
-          <span class="pov-regime-pill" id="povRegimeBadge">Plunging</span>
-          <button type="button" class="pov-reset-link" id="btnPovResetLive">Use Live Forecast</button>
-        </label>
-        <input type="range" id="povHeightSlider" min="1" max="16" step="0.5" value="3.5" />
+      <div class="pov-bottom-tags">
+        <span class="pov-rel-tag" id="povRelScale">Waist–Chest</span>
+        <span class="pov-source-tag" id="povSourceTag">Synced to Live Analysis</span>
       </div>
 
       <div class="pov-stats-block">
@@ -409,6 +448,6 @@
     <div class="spots-scroll" id="spotList"></div>
   </aside>
 
-  <script type="module" src="./js/main.js?v=physboard2"></script>
+  <script type="module" src="./js/main.js?v=waveknobs2"></script>
 </body>
 </html>
