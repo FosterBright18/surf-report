@@ -1,40 +1,85 @@
-import { WaveShaderPov } from "./waveShaderPov.js?v=cleanwave1";
-
 /**
- * Fullscreen wave visualizer:
- *   - "side" : Soft, richly blended moonlit Canvas2D painting showing exact
- *              5'7" surfer scale right beside the curling wave.
- *   - "pov"  : Zero-photo real-time WebGL GLSL raymarched barrel & moonlit sky
- *              shader (60fps, continuous 1.0–16.0 ft accuracy) with crisp
- *              Canvas2D foreground surfboard nose + calibrated HUD overlay.
+ * Live 3D Breaking Wave Simulation for the Surf Report App (Three.js).
+ * Uses the visually verified parametric "Slice & Peel" curling wave mesh
+ * with a custom GLSL water shader and real coastal-engineering physics:
+ *   - Deep-water wavelength L0 = g*T^2 / (2*pi)
+ *   - Iribarren number (surf similarity parameter) xi0 = tan(alpha) / sqrt(H0/L0)
+ *   - Spilling / Plunging / Surging regimes modulated by tide stage & wind shear
+ *   - Full wave lifecycle along X: forming -> hollow barrel pocket -> crashing lip
+ *   - 1st Person (5'7" standing / crouched eye height), Side View, and Free Orbit
  */
-export class WavePovRenderer {
-  constructor(canvas, shaderCanvas = null) {
-    this.canvas = canvas;
-    this.ctx = canvas.getContext("2d");
-    this.shaderCanvas = shaderCanvas;
-    this.shaderPov = shaderCanvas ? new WaveShaderPov(shaderCanvas) : null;
-    this.rafId = null;
-    this.startTime = performance.now();
+const G_FT = 32.174;
 
-    this.mistClouds = [];
-    this.swirlRibbons = [];
-    this.stars = [];
-    this.cachedW = 0;
-    this.cachedH = 0;
+function smoothstep(e0, e1, x) {
+  const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
+  return t * t * (3 - 2 * t);
+}
+
+function bezier2(p0, p1, p2, p3, t) {
+  const mt = 1 - t;
+  const mt2 = mt * mt;
+  const t2 = t * t;
+  const a = mt2 * mt;
+  const b = 3 * mt2 * t;
+  const c = 3 * mt * t2;
+  const d = t * t2;
+  return [
+    a * p0[0] + b * p1[0] + c * p2[0] + d * p3[0],
+    a * p0[1] + b * p1[1] + c * p2[1] + d * p3[1]
+  ];
+}
+
+export class WavePovRenderer {
+  constructor(container) {
+    this.container = container;
+    this.THREE = null;
+    this.OrbitControls = null;
+
+    this.scene = null;
+    this.camera = null;
+    this.renderer = null;
+    this.controls = null;
+    this.ready = false;
+    this.initPromise = null;
+    this.rafId = null;
+    this.lastTime = 0;
+    this.simTime = 0;
+
+    // Scene handles
+    this.geom = null;
+    this.waterMat = null;
+    this.skyMat = null;
+    this.sprayPoints = null;
+    this.spGeo = null;
+    this.spMat = null;
+    this.spSeed = [];
+    this.fpvBoard = null;
+
+    // Drag-to-look offsets in 1st Person mode
+    this.fpvYaw = 0;
+    this.fpvPitch = 0;
+    this.fpvDragging = false;
+    this.lastPtr = { x: 0, y: 0 };
+
+    // Grid resolution
+    this.NX = 144;
+    this.NU = 112;
+    this.X_MIN = -56;
+    this.X_MAX = 56;
+    this.SPRAY_COUNT = 520;
 
     this.state = {
       spotName: "Melbourne Shores",
       region: "Florida",
-      waveHeightFt: 3.5,
-      periodS: 12,
-      windMph: 8,
-      windLabel: "Offshore",
-      waterTempF: 74,
+      waveHeightFt: 5.0,
+      periodS: 12.0,
+      slope: 0.085,        // Bathymetry tan(alpha), inferred from spot bottomType
+      windKt: -8,          // Signed knots: <0 offshore, >0 onshore
+      tide: 0.5,           // 0 low -> 1 high
+      chop: 0.16,
       weatherCode: 1,
-      viewMode: "side",      // "side" | "pov"
-      stance: "standing",    // "standing" (5'7") | "crouched" (~4'9")
-      showRuler: true,
+      viewMode: "fpv",     // "fpv" | "side" | "orbit"
+      stance: "standing",  // "standing" (5.25 ft eyes) | "crouched" (4.45 ft eyes)
       isMetric: false
     };
 
@@ -42,773 +87,715 @@ export class WavePovRenderer {
     window.addEventListener("resize", this.onResize);
   }
 
-  mulberry32(seed) {
-    let a = seed >>> 0;
-    return () => {
-      a |= 0;
-      a = (a + 0x6d2b79f5) | 0;
-      let t = Math.imul(a ^ (a >>> 15), 1 | a);
-      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  /**
+   * Infers a realistic nearshore seabed slope tan(alpha) from a spot's bottom description.
+   */
+  static estimateSlopeFromBottom(bottomType = "") {
+    const b = bottomType.toLowerCase();
+    if (b.includes("slab") || b.includes("ledge") || b.includes("shallow lava") || b.includes("wedge") || b.includes("shorebreak")) {
+      return 0.135;
+    }
+    if (b.includes("reef") || b.includes("jetty") || b.includes("canyon") || b.includes("outer bar") || b.includes("big wave")) {
+      return 0.11;
+    }
+    if (b.includes("cobble") || b.includes("point") || b.includes("inlet")) {
+      return 0.095;
+    }
+    if (b.includes("gentle") || b.includes("waikiki") || b.includes("longboard") || b.includes("bay")) {
+      return 0.04;
+    }
+    return 0.065; // Typical sandbar / beachbreak
+  }
+
+  computeHydrodynamics() {
+    const H0 = Math.max(0.5, this.state.waveHeightFt);
+    const T = Math.max(4.0, this.state.periodS);
+    const L0 = (G_FT * T * T) / (2 * Math.PI);
+    const steepness = H0 / L0;
+    const sqrtSteep = Math.sqrt(Math.max(0.0002, steepness));
+    const xi0 = this.state.slope / sqrtSteep;
+
+    const tideMod = 1.18 - 0.34 * this.state.tide;
+    const windNorm = Math.max(-1, Math.min(1, this.state.windKt / 25));
+    const offshoreHold = Math.max(0, -windNorm);
+    const onshorePush = Math.max(0, windNorm);
+
+    const xiEff = xi0 * tideMod * (1 + offshoreHold * 0.22 - onshorePush * 0.38);
+
+    let regime = "Plunging";
+    let regimeClass = "plunging";
+    if (xi0 < 0.4) {
+      regime = "Spilling";
+      regimeClass = "spilling";
+    } else if (xi0 > 2.0) {
+      regime = "Surging";
+      regimeClass = "surging";
+    }
+
+    const plungeRise = smoothstep(0.32, 0.72, xiEff);
+    const plungeFall = 1 - smoothstep(1.95, 3.1, xiEff);
+    const plungeFac = Math.max(
+      0,
+      Math.min(1, plungeRise * plungeFall * (1 + offshoreHold * 0.35) * (1 - onshorePush * 0.78))
+    );
+    const spillFac = Math.max(
+      0,
+      Math.min(1, Math.max(1 - smoothstep(0.28, 0.68, xiEff), onshorePush * 0.88))
+    );
+    const surgeFac = smoothstep(1.85, 2.8, xiEff);
+    const effChop = Math.max(0.02, Math.min(1.0, this.state.chop + onshorePush * 0.55 - offshoreHold * 0.22));
+
+    return {
+      L0,
+      steepness,
+      xi0,
+      xiEff,
+      regime,
+      regimeClass,
+      plungeFac,
+      spillFac,
+      surgeFac,
+      offshoreHold,
+      onshorePush,
+      windNorm,
+      effChop
     };
+  }
+
+  async ensureInitialized(onStatus) {
+    if (this.ready) return true;
+    if (this.initPromise) return this.initPromise;
+
+    this.initPromise = (async () => {
+      try {
+        if (onStatus) onStatus("Loading Wave Simulation...");
+        const [threeMod, orbitMod] = await Promise.all([
+          import("three"),
+          import("three/addons/controls/OrbitControls.js")
+        ]);
+        this.THREE = threeMod;
+        this.OrbitControls = orbitMod.OrbitControls;
+        this.buildScene();
+        this.ready = true;
+        return true;
+      } catch (err) {
+        console.error("Failed to load Three.js:", err);
+        if (onStatus) onStatus("Could not load 3D engine (check internet connection).");
+        this.initPromise = null;
+        return false;
+      }
+    })();
+
+    return this.initPromise;
+  }
+
+  buildScene() {
+    const THREE = this.THREE;
+    const width = Math.max(1, this.container.clientWidth || window.innerWidth);
+    const height = Math.max(1, this.container.clientHeight || window.innerHeight);
+
+    this.scene = new THREE.Scene();
+    const skyHorizon = new THREE.Color("#b8d9e2");
+    const skyZenith = new THREE.Color("#3b738f");
+    this.scene.fog = new THREE.FogExp2("#b8d9e2", 0.0085);
+
+    this.camera = new THREE.PerspectiveCamera(46, width / height, 0.15, 420);
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setSize(width, height);
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.05;
+
+    this.container.innerHTML = "";
+    this.container.appendChild(this.renderer.domElement);
+
+    this.controls = new this.OrbitControls(this.camera, this.renderer.domElement);
+    this.controls.enableDamping = true;
+    this.controls.dampingFactor = 0.07;
+    this.controls.maxPolarAngle = Math.PI * 0.495;
+    this.controls.minDistance = 4;
+    this.controls.maxDistance = 95;
+
+    // Sky gradient dome
+    this.skyMat = new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      depthWrite: false,
+      uniforms: {
+        uTop: { value: skyZenith },
+        uHor: { value: skyHorizon },
+        uSunDir: { value: new THREE.Vector3(-0.35, 0.38, -0.85).normalize() }
+      },
+      vertexShader: `
+        varying vec3 vDir;
+        void main() {
+          vDir = normalize(position);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uTop;
+        uniform vec3 uHor;
+        uniform vec3 uSunDir;
+        varying vec3 vDir;
+        void main() {
+          float h = clamp(vDir.y * 1.45, 0.0, 1.0);
+          vec3 col = mix(uHor, uTop, pow(h, 0.58));
+          float sun = max(dot(normalize(vDir), uSunDir), 0.0);
+          col += vec3(1.0, 0.96, 0.88) * (pow(sun, 18.0) * 0.22 + smoothstep(0.996, 0.9992, sun) * 0.9);
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `
+    });
+    this.scene.add(new THREE.Mesh(new THREE.SphereGeometry(260, 32, 16), this.skyMat));
+
+    // Parametric Slice & Peel Wave Mesh
+    const NX = this.NX;
+    const NU = this.NU;
+    this.geom = new THREE.BufferGeometry();
+    const vertCount = (NX + 1) * (NU + 1);
+    const positions = new Float32Array(vertCount * 3);
+    const normals = new Float32Array(vertCount * 3);
+    const foamAttr = new Float32Array(vertCount);
+    const thickAttr = new Float32Array(vertCount);
+    const uvs = new Float32Array(vertCount * 2);
+
+    const indices = [];
+    for (let ix = 0; ix < NX; ix++) {
+      for (let iu = 0; iu < NU; iu++) {
+        const a = ix * (NU + 1) + iu;
+        const b = a + 1;
+        const c = a + (NU + 1);
+        const d = c + 1;
+        indices.push(a, b, c, b, d, c);
+      }
+    }
+    this.geom.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+    this.geom.setAttribute("normal", new THREE.BufferAttribute(normals, 3));
+    this.geom.setAttribute("aFoam", new THREE.BufferAttribute(foamAttr, 1));
+    this.geom.setAttribute("aThick", new THREE.BufferAttribute(thickAttr, 1));
+    this.geom.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
+    this.geom.setIndex(indices);
+
+    this.waterMat = new THREE.ShaderMaterial({
+      side: THREE.DoubleSide,
+      uniforms: {
+        uTime: { value: 0 },
+        uSunDir: { value: new THREE.Vector3(-0.35, 0.38, -0.85).normalize() },
+        uSkyTop: { value: skyZenith },
+        uSkyHor: { value: skyHorizon },
+        uFogColor: { value: skyHorizon },
+        uFogDensity: { value: 0.0082 },
+        uChop: { value: this.state.chop }
+      },
+      vertexShader: `
+        attribute float aFoam;
+        attribute float aThick;
+        varying vec3 vWorldPos;
+        varying vec3 vNormal;
+        varying float vFoam;
+        varying float vThick;
+        varying vec2 vUv;
+        void main() {
+          vFoam = aFoam;
+          vThick = aThick;
+          vUv = uv;
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldPos = wp.xyz;
+          vNormal = normalize(mat3(modelMatrix) * normal);
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        uniform vec3 uSunDir;
+        uniform vec3 uSkyTop;
+        uniform vec3 uSkyHor;
+        uniform vec3 uFogColor;
+        uniform float uFogDensity;
+        uniform float uChop;
+
+        varying vec3 vWorldPos;
+        varying vec3 vNormal;
+        varying float vFoam;
+        varying float vThick;
+        varying vec2 vUv;
+
+        float hash(vec2 p) {
+          p = fract(p * vec2(127.1, 311.7));
+          p += dot(p, p + 34.5);
+          return fract(p.x * p.y);
+        }
+        float noise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          vec2 u = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+            mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+            u.y
+          );
+        }
+        float fbm(vec2 p) {
+          float v = 0.0;
+          float a = 0.5;
+          mat2 m = mat2(0.8, 0.6, -0.6, 0.8);
+          for (int i = 0; i < 4; i++) {
+            v += a * noise(p);
+            p = m * p * 2.02 + vec2(13.1, 29.3);
+            a *= 0.5;
+          }
+          return v;
+        }
+
+        void main() {
+          vec3 N = normalize(gl_FrontFacing ? vNormal : -vNormal);
+          vec3 V = normalize(cameraPosition - vWorldPos);
+
+          vec2 ripUv = vWorldPos.xz * 0.55;
+          float r1 = fbm(ripUv + vec2(0.0, -uTime * 1.15));
+          float r2 = fbm(ripUv * 2.4 + vec2(uTime * 0.35, -uTime * 0.85));
+          float r3 = noise(ripUv * 5.2 + vec2(-uTime * 0.4, -uTime * 1.4));
+          float microAmp = 0.12 + uChop * 0.28;
+          N = normalize(N + vec3((r1 - 0.5) * microAmp + (r3 - 0.5) * microAmp * 0.35, 0.0, (r2 - 0.5) * microAmp));
+
+          float faceLine = fbm(vec2(vWorldPos.x * 0.48, vUv.y * 16.0 - uTime * 1.85));
+          N = normalize(N + vec3((faceLine - 0.5) * 0.08 * (1.0 - vThick), 0.0, 0.0));
+
+          vec3 cDeep = vec3(0.028, 0.125, 0.155);
+          vec3 cTeal = vec3(0.195, 0.495, 0.575);
+          vec3 cMint = vec3(0.463, 0.902, 0.580);
+
+          float viewThrough = pow(clamp(dot(-V, uSunDir) * 0.5 + 0.5, 0.0, 1.0), 1.5);
+          float thinness = clamp(1.0 - vThick, 0.0, 1.0);
+          float sss = pow(thinness, 1.9) * (0.48 + 0.52 * viewThrough);
+
+          vec3 waterCol = mix(cDeep, cTeal, smoothstep(0.08, 0.72, thinness + max(N.y, 0.0) * 0.18));
+          waterCol = mix(waterCol, cMint, clamp(sss * 0.92, 0.0, 0.85));
+
+          float diff = 0.40 + 0.60 * max(dot(N, normalize(vec3(0.32, 0.82, 0.50))), 0.0);
+          float pocketAO = mix(0.38, 1.0, smoothstep(-0.62, 0.36, N.y));
+          waterCol *= diff * pocketAO;
+
+          float fresnel = pow(1.0 - max(dot(V, N), 0.0), 3.1);
+          vec3 R = reflect(-V, N);
+          float rUp = clamp(R.y, 0.0, 1.0);
+          vec3 skyRefl = mix(uSkyHor, uSkyTop, pow(rUp, 0.58));
+          vec3 col = mix(waterCol, skyRefl, clamp(fresnel * 0.78 + 0.04, 0.0, 0.88));
+
+          vec3 H = normalize(uSunDir + V);
+          float specSharp = pow(max(dot(N, H), 0.0), 130.0);
+          float specBroad = pow(max(dot(N, H), 0.0), 22.0);
+          col += vec3(1.0, 0.97, 0.88) * (specSharp * 0.95 + specBroad * 0.09);
+
+          vec2 fUv = vec2(vWorldPos.x * 0.36, vWorldPos.z * 0.34 - uTime * 1.15);
+          float fNoise = fbm(fUv * 1.7 + vec2(fbm(fUv * 0.9), 0.0) * 1.5);
+          float lacy = fbm(fUv * 5.2 + vec2(0.0, -uTime * 0.65));
+          float foamMask = smoothstep(0.22, 0.64, vFoam * 1.2 + (fNoise - 0.38) * 0.74 + (lacy - 0.48) * 0.34);
+          foamMask *= smoothstep(0.04, 0.24, vFoam);
+
+          vec3 foamCol = mix(vec3(0.76, 0.89, 0.92), vec3(0.98, 1.0, 1.0), clamp(0.45 + diff * 0.55, 0.0, 1.0));
+          col = mix(col, foamCol, clamp(foamMask * 0.94, 0.0, 0.95));
+
+          float dist = length(cameraPosition - vWorldPos);
+          float fogFactor = 1.0 - exp(-pow(dist * uFogDensity, 2.0));
+          col = mix(col, uFogColor, clamp(fogFactor, 0.0, 0.94));
+
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `
+    });
+    this.scene.add(new THREE.Mesh(this.geom, this.waterMat));
+
+    // Wind-driven lip spray & spume particles
+    const spPos = new Float32Array(this.SPRAY_COUNT * 3);
+    this.spSeed = [];
+    for (let i = 0; i < this.SPRAY_COUNT; i++) {
+      this.spSeed.push({
+        xFrac: Math.random(),
+        phase: Math.random(),
+        speed: 0.32 + Math.random() * 0.58,
+        driftZ: 0.8 + Math.random() * 2.8,
+        arcY: 0.35 + Math.random() * 1.4,
+        jitterX: (Math.random() - 0.5) * 0.9
+      });
+    }
+    this.spGeo = new THREE.BufferGeometry();
+    this.spGeo.setAttribute("position", new THREE.BufferAttribute(spPos, 3));
+
+    const spCanvas = document.createElement("canvas");
+    spCanvas.width = 64;
+    spCanvas.height = 64;
+    const sctx = spCanvas.getContext("2d");
+    const sg = sctx.createRadialGradient(32, 32, 1, 32, 32, 30);
+    sg.addColorStop(0, "rgba(255, 255, 255, 0.88)");
+    sg.addColorStop(0.45, "rgba(225, 245, 248, 0.42)");
+    sg.addColorStop(1, "rgba(255, 255, 255, 0)");
+    sctx.fillStyle = sg;
+    sctx.fillRect(0, 0, 64, 64);
+
+    this.spMat = new THREE.PointsMaterial({
+      map: new THREE.CanvasTexture(spCanvas),
+      size: 0.42,
+      transparent: true,
+      opacity: 0.24,
+      depthWrite: false
+    });
+    this.sprayPoints = new THREE.Points(this.spGeo, this.spMat);
+    this.scene.add(this.sprayPoints);
+
+    // Sculpted 3D shortboard nose for 1st Person mode
+    this.fpvBoard = new THREE.Group();
+    const bShape = new THREE.Shape();
+    bShape.moveTo(3.15, 0);
+    bShape.bezierCurveTo(2.4, 0.58, 0.9, 0.88, -0.4, 0.82);
+    bShape.bezierCurveTo(-1.6, 0.75, -2.5, 0.52, -2.85, 0.22);
+    bShape.lineTo(-2.95, 0);
+    bShape.lineTo(-2.85, -0.22);
+    bShape.bezierCurveTo(-2.5, -0.52, -1.6, -0.75, -0.4, -0.82);
+    bShape.bezierCurveTo(0.9, -0.88, 2.4, -0.58, 3.15, 0);
+    const bGeo = new THREE.ExtrudeGeometry(bShape, {
+      depth: 0.12,
+      bevelEnabled: true,
+      bevelThickness: 0.05,
+      bevelSize: 0.04,
+      bevelSegments: 3,
+      curveSegments: 20
+    });
+    bGeo.rotateX(-Math.PI / 2);
+    const bPos = bGeo.attributes.position;
+    for (let i = 0; i < bPos.count; i++) {
+      const bx = bPos.getX(i);
+      const rocker = bx > 0.6 ? Math.pow((bx - 0.6) / 2.55, 2) * 0.44 : 0;
+      bPos.setY(i, bPos.getY(i) + rocker);
+    }
+    bGeo.computeVertexNormals();
+    this.fpvBoard.add(
+      new THREE.Mesh(bGeo, new THREE.MeshStandardMaterial({ color: 0xf4fbfc, roughness: 0.26, metalness: 0.05 }))
+    );
+    const noseStripe = new THREE.Mesh(
+      new THREE.BoxGeometry(0.92, 0.04, 1.04),
+      new THREE.MeshStandardMaterial({ color: 0x76e694, roughness: 0.35 })
+    );
+    noseStripe.position.set(1.62, 0.22, 0);
+    noseStripe.rotation.z = 0.095;
+    this.fpvBoard.add(noseStripe);
+    const bStringer = new THREE.Mesh(
+      new THREE.BoxGeometry(5.6, 0.03, 0.04),
+      new THREE.MeshStandardMaterial({ color: 0x3b8ea0, roughness: 0.4 })
+    );
+    bStringer.position.set(0.05, 0.21, 0);
+    this.fpvBoard.add(bStringer);
+    this.scene.add(new THREE.HemisphereLight(0xcbe8f0, 0x16424f, 1.35));
+    const bLight = new THREE.DirectionalLight(0xfff6e0, 1.15);
+    bLight.position.set(-8, 16, 12);
+    this.scene.add(bLight);
+    this.fpvBoard.visible = false;
+    this.scene.add(this.fpvBoard);
+
+    // Drag-to-look listeners for 1st Person view
+    const dom = this.renderer.domElement;
+    dom.addEventListener("pointerdown", (e) => {
+      if (this.state.viewMode !== "fpv") return;
+      this.fpvDragging = true;
+      this.lastPtr = { x: e.clientX, y: e.clientY };
+    });
+    window.addEventListener("pointermove", (e) => {
+      if (!this.fpvDragging || this.state.viewMode !== "fpv") return;
+      this.fpvYaw = Math.max(-1.6, Math.min(1.6, this.fpvYaw - (e.clientX - this.lastPtr.x) * 0.0045));
+      this.fpvPitch = Math.max(-0.45, Math.min(0.65, this.fpvPitch - (e.clientY - this.lastPtr.y) * 0.0045));
+      this.lastPtr = { x: e.clientX, y: e.clientY };
+    });
+    window.addEventListener("pointerup", () => {
+      this.fpvDragging = false;
+    });
+
+    this.applyWeatherMood();
+    this.updateWave();
+    this.applyViewMode(this.state.viewMode);
+  }
+
+  applyWeatherMood() {
+    if (!this.skyMat || !this.waterMat || !this.scene) return;
+    const wc = this.state.weatherCode;
+    const overcast = wc >= 3 && wc <= 49;
+    const stormy = wc >= 50;
+
+    if (stormy) {
+      this.skyMat.uniforms.uTop.value.set("#284354");
+      this.skyMat.uniforms.uHor.value.set("#77909c");
+      this.scene.fog.color.set("#77909c");
+      this.waterMat.uniforms.uFogColor.value.set("#77909c");
+    } else if (overcast) {
+      this.skyMat.uniforms.uTop.value.set("#446b80");
+      this.skyMat.uniforms.uHor.value.set("#a2bcc7");
+      this.scene.fog.color.set("#a2bcc7");
+      this.waterMat.uniforms.uFogColor.value.set("#a2bcc7");
+    } else {
+      this.skyMat.uniforms.uTop.value.set("#3b738f");
+      this.skyMat.uniforms.uHor.value.set("#b8d9e2");
+      this.scene.fog.color.set("#b8d9e2");
+      this.waterMat.uniforms.uFogColor.value.set("#b8d9e2");
+    }
+  }
+
+  evalSlice(x, u, t, hydro) {
+    const H = this.state.waveHeightFt;
+    const peelOffset = Math.sin(t * 0.25) * 4.5;
+    const breakPhase = smoothstep(4.0, -28.0, x - peelOffset);
+
+    const shoulderAmp = 0.22 + 0.78 * (1.0 - smoothstep(10.0, 50.0, x));
+    const lineCurveZ = Math.sin(x * 0.045) * 2.2 - x * 0.14;
+    const localH = H * shoulderAmp * (0.76 + 0.24 * Math.min(1, breakPhase * 1.4));
+
+    const curlAmt = hydro.plungeFac * breakPhase;
+    const crashPhase = smoothstep(0.56, 0.94, breakPhase) * hydro.plungeFac;
+    const spillAmt = hydro.spillFac * breakPhase;
+    const surgeAmt = hydro.surgeFac * breakPhase;
+
+    const rip =
+      (Math.sin(x * 0.28 + u * 28 - t * 2.1) * 0.11 +
+        Math.cos(x * 0.52 - u * 42 + t * 2.8) * 0.07) *
+      (0.24 + hydro.effChop * 1.15);
+
+    let z = 0;
+    let y = 0;
+    let foam = 0;
+    let thick = 1.0;
+
+    const backLen = Math.max(36, 30 + H * 2.2);
+    const troughLen = Math.max(36, 30 + H * 2.2);
+    const backSlopeW = Math.max(6.2, localH * (2.05 - 0.58 * curlAmt - 0.25 * surgeAmt + 0.45 * spillAmt));
+    const frontFootZ = Math.max(4.0, localH * (1.42 - 0.46 * curlAmt - 0.34 * surgeAmt + 0.58 * spillAmt));
+
+    const lipZ = curlAmt * localH * (0.68 + 0.16 * hydro.offshoreHold + 0.34 * crashPhase);
+    const lipY = localH * (1.0 - 0.24 * curlAmt - 0.68 * crashPhase);
+
+    if (u <= 0.34) {
+      const f = u / 0.34;
+      z = -backLen + f * (backLen - backSlopeW);
+      y = Math.sin(z * 0.18 - t * 1.2) * (0.14 + H * 0.025) + rip * 0.7;
+      thick = 0.96;
+    } else if (u <= 0.50) {
+      const f = (u - 0.34) / 0.16;
+      const p0 = [-backSlopeW, 0];
+      const p1 = [-backSlopeW * 0.52, localH * (0.10 + 0.08 * spillAmt)];
+      const p2X = -backSlopeW * 0.26;
+      const p2Y = localH * 0.98;
+      const p3 = [0, localH];
+      [z, y] = bezier2(p0, p1, [p2X, p2Y], p3, f);
+      y += rip * (0.28 + 0.26 * (1 - f));
+      thick = 0.90 - Math.pow(f, 1.3) * (0.62 + 0.24 * curlAmt);
+    } else if (u <= 0.62) {
+      const f = (u - 0.50) / 0.12;
+      const c = curlAmt;
+      const endZ = (frontFootZ * 0.28) * (1 - c) + lipZ * c;
+      const endY = (localH * 0.72) * (1 - c) + lipY * c;
+      const c1z = (frontFootZ * 0.12) * (1 - c) + (lipZ * (0.50 + 0.18 * crashPhase)) * c;
+      const c1y = localH * (0.97 * (1 - c) + (1.00 - 0.14 * crashPhase) * c);
+      const c2z = (frontFootZ * 0.24) * (1 - c) + (lipZ * 0.98) * c;
+      const c2y = localH * (0.85 * (1 - c) + (0.96 - 0.10 * c - 0.52 * crashPhase) * c);
+      [z, y] = bezier2([0, localH], [c1z, c1y], [c2z, c2y], [endZ, endY], f);
+      y = Math.max(0.08, y + rip * (0.18 - 0.12 * c));
+      thick = (0.40 + f * 0.16) * (1 - c) + Math.max(0.015, 0.11 - f * 0.09) * c;
+      const plungeFoam = smoothstep(0.55 - 0.35 * crashPhase, 1.0, f) * c * 0.96;
+      const crashFoam = crashPhase * (0.65 + 0.35 * f);
+      const spillFoam = (0.55 + 0.45 * (1 - f)) * spillAmt * 0.88;
+      foam = Math.max(plungeFoam, crashFoam, spillFoam);
+    } else if (u <= 0.82) {
+      const f = (u - 0.62) / 0.20;
+      const c = curlAmt;
+      const startZ = (frontFootZ * 0.28) * (1 - c) + lipZ * c;
+      const startY = (localH * 0.72) * (1 - c) + lipY * c;
+      const c1z = (frontFootZ * 0.54) * (1 - c) + (lipZ * (0.28 + 0.22 * crashPhase) - localH * 0.08 * c * (1 - crashPhase)) * c;
+      const c1y = localH * (0.34 * (1 - c) + (0.86 - 0.05 * c - 0.48 * crashPhase) * c);
+      const c2z = (frontFootZ * 0.78) * (1 - c) + (localH * (-0.06 + 0.35 * crashPhase) * c) * c;
+      const c2y = localH * (0.04 * (1 - c) + 0.06 * c);
+      [z, y] = bezier2([startZ, startY], [c1z, c1y], [c2z, c2y], [frontFootZ, 0], f);
+      y = Math.max(0.0, y + rip * (0.12 + 0.26 * f));
+      thick = (0.54 + f * 0.42) * (1 - c) + Math.min(0.95, 0.02 + Math.pow(f, 0.68) * 0.92) * c;
+      const impactBoil = smoothstep(0.55 - 0.35 * crashPhase, 1.0, f) * smoothstep(0.18, 0.95, breakPhase) * c;
+      const crashWall = crashPhase * (0.55 + 0.45 * (1 - f * 0.5));
+      const lipEdge = (1.0 - smoothstep(0.0, 0.14 + 0.25 * crashPhase, f)) * c * 0.94;
+      const spillCascade = (1.0 - smoothstep(0.15, 0.88, f)) * spillAmt * 0.82;
+      foam = Math.max(lipEdge, impactBoil * 0.90, crashWall * 0.92, spillCascade);
+    } else {
+      const f = (u - 0.82) / 0.18;
+      z = frontFootZ + f * (troughLen - frontFootZ);
+      y = Math.sin(z * 0.20 - t * 1.35) * (0.12 + H * 0.02) + rip * 0.65;
+      thick = 0.96;
+      const whitewaterReach = (6.0 + localH * 1.8) * breakPhase * Math.max(curlAmt, spillAmt * 0.9);
+      const distFromFoot = z - frontFootZ;
+      if (whitewaterReach > 0.5 && distFromFoot < whitewaterReach) {
+        foam = (1.0 - distFromFoot / whitewaterReach) * 0.82 * breakPhase;
+      }
+    }
+
+    return [z + lineCurveZ, y, foam, thick];
+  }
+
+  updateWave() {
+    if (!this.geom) return;
+    const hydro = this.computeHydrodynamics();
+    const H = this.state.waveHeightFt;
+    const t = this.simTime;
+
+    const posAttr = this.geom.attributes.position;
+    const fAttr = this.geom.attributes.aFoam;
+    const tAttr = this.geom.attributes.aThick;
+    const uvAttr = this.geom.attributes.uv;
+
+    for (let ix = 0; ix <= this.NX; ix++) {
+      const fx = ix / this.NX;
+      const x = this.X_MIN + fx * (this.X_MAX - this.X_MIN);
+      for (let iu = 0; iu <= this.NU; iu++) {
+        const u = iu / this.NU;
+        const idx = ix * (this.NU + 1) + iu;
+        const [z, y, foam, thick] = this.evalSlice(x, u, t, hydro);
+        posAttr.setXYZ(idx, x, y, z);
+        fAttr.setX(idx, foam);
+        tAttr.setX(idx, thick);
+        uvAttr.setXY(idx, fx, u);
+      }
+    }
+    posAttr.needsUpdate = true;
+    fAttr.needsUpdate = true;
+    tAttr.needsUpdate = true;
+    uvAttr.needsUpdate = true;
+    this.geom.computeVertexNormals();
+
+    this.waterMat.uniforms.uTime.value = t;
+    this.waterMat.uniforms.uChop.value = hydro.effChop;
+
+    const sArr = this.spGeo.attributes.position.array;
+    const sprayVis = Math.max(hydro.plungeFac, hydro.offshoreHold * 0.55);
+    this.sprayPoints.visible = sprayVis > 0.04;
+    this.spMat.opacity = Math.min(0.32, 0.16 + hydro.offshoreHold * 0.16) * sprayVis;
+    this.spMat.size = Math.min(0.68, 0.30 + H * 0.025 + hydro.offshoreHold * 0.14);
+
+    if (this.sprayPoints.visible) {
+      const peelOffset = Math.sin(t * 0.25) * 4.5;
+      const windDirZ = hydro.windNorm * (1.8 + Math.abs(hydro.windNorm) * 2.8);
+      for (let i = 0; i < this.SPRAY_COUNT; i++) {
+        const sd = this.spSeed[i];
+        const x = -34 + sd.xFrac * (34 + peelOffset - 2.0) + sd.jitterX;
+        const [lz, ly] = this.evalSlice(x, 0.62, t, hydro);
+        const life = (t * sd.speed + sd.phase) % 1;
+        const pz = lz + life * (sd.driftZ * 0.28 + windDirZ * 0.72);
+        const py = Math.max(
+          0.12,
+          ly + Math.sin(life * Math.PI) * (sd.arcY * 0.45 + hydro.offshoreHold * 1.1) - life * life * (H * 0.34 + 0.5)
+        );
+        sArr[i * 3] = x;
+        sArr[i * 3 + 1] = py;
+        sArr[i * 3 + 2] = pz;
+      }
+      this.spGeo.attributes.position.needsUpdate = true;
+    }
+  }
+
+  updateFpvCamera() {
+    if (!this.camera || !this.fpvBoard) return;
+    const H = this.state.waveHeightFt;
+    const t = this.simTime;
+    const peelOffset = Math.sin(t * 0.25) * 4.5;
+    const eyeH = this.state.stance === "crouched" ? 4.45 : 5.25;
+    const bob = Math.sin(t * 1.75) * 0.12;
+    const sway = Math.sin(t * 1.05) * 0.10;
+
+    const baseZ = Math.max(5.8, H * 0.72 + 2.2);
+    const bx = peelOffset + 2.8;
+    const by = 0.22 + bob;
+    const bz = baseZ + sway;
+
+    this.camera.position.set(bx, by + eyeH, bz);
+
+    const lookAngle = Math.PI + 0.18 + this.fpvYaw;
+    const pitch = -0.18 + this.fpvPitch;
+    const dist = 16;
+    const tx = this.camera.position.x + Math.cos(lookAngle) * Math.cos(pitch) * dist;
+    const ty = this.camera.position.y + Math.sin(pitch) * dist;
+    const tz = this.camera.position.z + Math.sin(lookAngle) * Math.cos(pitch) * dist;
+    this.camera.lookAt(tx, ty, tz);
+
+    this.fpvBoard.visible = true;
+    const fwdX = Math.cos(lookAngle);
+    const fwdZ = Math.sin(lookAngle);
+    const boardDist = this.state.stance === "crouched" ? 2.6 : 3.2;
+    this.fpvBoard.position.set(bx + fwdX * boardDist, by + 0.18, bz + fwdZ * boardDist);
+    this.fpvBoard.rotation.set(0.04 + Math.sin(t * 1.5) * 0.02, -lookAngle + 0.08, 0.06 + Math.cos(t * 1.3) * 0.02);
+  }
+
+  applyViewMode(mode) {
+    this.state.viewMode = mode;
+    if (!this.ready) return;
+
+    const H = this.state.waveHeightFt;
+    this.fpvBoard.visible = mode === "fpv";
+
+    if (mode === "fpv") {
+      this.controls.enabled = false;
+      this.fpvYaw = 0;
+      this.fpvPitch = 0;
+      this.updateFpvCamera();
+      return;
+    }
+
+    this.controls.enabled = true;
+    if (mode === "side") {
+      const dist = Math.max(20, 14 + H * 1.45);
+      this.camera.position.set(dist * 0.96, Math.max(3.6, H * 0.52 + 1.2), Math.max(10, H * 0.88 + 4));
+      this.controls.target.set(-14, H * 0.40, 2.2);
+    } else {
+      const dist = Math.max(24, 16 + H * 1.6);
+      this.camera.position.set(dist * 0.55, Math.max(9, H * 0.95 + 4), dist * 0.98);
+      this.controls.target.set(-10, H * 0.36, 1.5);
+    }
+    this.controls.update();
   }
 
   updateState(partial) {
+    const prevMode = this.state.viewMode;
+    const prevH = this.state.waveHeightFt;
     Object.assign(this.state, partial);
+    if (!this.ready) return;
+
+    this.applyWeatherMood();
+    this.updateWave();
+
+    if (prevMode !== this.state.viewMode) {
+      this.applyViewMode(this.state.viewMode);
+    } else if (prevH !== this.state.waveHeightFt && this.state.viewMode !== "orbit") {
+      if (this.state.viewMode === "fpv") this.updateFpvCamera();
+      else this.applyViewMode(this.state.viewMode);
+    }
   }
 
   resize() {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const rect = this.canvas.getBoundingClientRect();
-    const w = Math.max(1, Math.round(rect.width));
-    const h = Math.max(1, Math.round(rect.height));
-    if (!w || !h) return;
-
-    this.canvas.width = Math.round(w * dpr);
-    this.canvas.height = Math.round(h * dpr);
-    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
-    if (Math.abs(w - this.cachedW) > 12 || Math.abs(h - this.cachedH) > 12) {
-      this.cachedW = w;
-      this.cachedH = h;
-      this.seedScene(w, h);
-    }
-    if (this.shaderPov) {
-      this.shaderPov.resize(w, h);
-    }
-  }
-
-  seedScene(w, h) {
-    const rng = this.mulberry32(188906);
-    this.mistClouds = [];
-    this.swirlRibbons = [];
-    this.stars = [];
-
-    // Soft overlapping atmospheric color washes for velvety blended sky
-    const washColors = [
-      "59, 142, 160",  // App blue #3B8EA0
-      "28, 72, 128",   // Deep cobalt
-      "82, 174, 188",  // Luminous cerulean
-      "118, 230, 148", // Soft hint of app mint #76E694
-      "18, 48, 92"     // Night indigo
-    ];
-    for (let i = 0; i < 28; i++) {
-      this.mistClouds.push({
-        x: rng() * w,
-        y: rng() * h * 0.72,
-        rx: 120 + rng() * 240,
-        ry: 48 + rng() * 96,
-        rot: (rng() - 0.5) * 0.5,
-        rgb: washColors[i % washColors.length],
-        alpha: 0.08 + rng() * 0.14,
-        phase: rng() * Math.PI * 2,
-        speed: 0.12 + rng() * 0.18
-      });
-    }
-
-    // Subtle blended sky swirl ribbons (soft hint of Starry Night motion, zero hard lines)
-    const eddies = [
-      { cx: w * 0.27, cy: h * 0.29, r: Math.min(w, h) * 0.19, dir: 1 },
-      { cx: w * 0.56, cy: h * 0.22, r: Math.min(w, h) * 0.14, dir: -1 },
-      { cx: w * 0.71, cy: h * 0.35, r: Math.min(w, h) * 0.10, dir: 1 }
-    ];
-    for (const e of eddies) {
-      for (let k = 0; k < 4; k++) {
-        this.swirlRibbons.push({
-          cx: e.cx,
-          cy: e.cy,
-          r: e.r * (0.45 + k * 0.24),
-          start: rng() * Math.PI * 2,
-          span: 1.5 + rng() * 1.4,
-          thick: 18 + rng() * 24,
-          dir: e.dir,
-          rgb: k % 2 === 0 ? "106, 198, 208" : "238, 218, 138",
-          alpha: 0.075 + rng() * 0.06,
-          speed: (0.04 + rng() * 0.05) * e.dir
-        });
-      }
-    }
-
-    // Soft glowing stars with gentle ambient bloom
-    for (let i = 0; i < 42; i++) {
-      this.stars.push({
-        x: rng() * w,
-        y: rng() * h * 0.62,
-        r: 1.0 + rng() * (i < 9 ? 2.4 : 1.3),
-        haloR: i < 9 ? 18 + rng() * 18 : 6 + rng() * 8,
-        phase: rng() * Math.PI * 2,
-        warm: i % 3 !== 0
-      });
-    }
-  }
-
-  /**
-   * Soft feathered wash puff (ellipse with radial alpha falloff to zero).
-   */
-  drawSoftWash(ctx, x, y, rx, ry, rot, rgb, alpha) {
-    if (rx <= 0 || ry <= 0 || alpha <= 0.002) return;
-    ctx.save();
-    ctx.translate(x, y);
-    ctx.rotate(rot);
-    ctx.scale(1, ry / rx);
-    const g = ctx.createRadialGradient(0, 0, 0, 0, 0, rx);
-    g.addColorStop(0, `rgba(${rgb}, ${alpha})`);
-    g.addColorStop(0.5, `rgba(${rgb}, ${alpha * 0.48})`);
-    g.addColorStop(1, `rgba(${rgb}, 0)`);
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.arc(0, 0, rx, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-  }
-
-  drawBlendedSky(ctx, w, h, t) {
-    const overcast = this.state.weatherCode >= 3 && this.state.weatherCode <= 49;
-    const stormy = this.state.weatherCode >= 50;
-
-    // Silky smooth night-to-horizon gradient
-    const skyGrad = ctx.createLinearGradient(0, 0, 0, h * 0.88);
-    if (stormy) {
-      skyGrad.addColorStop(0, "#091529");
-      skyGrad.addColorStop(0.5, "#152b48");
-      skyGrad.addColorStop(1, "#2a5568");
-    } else if (overcast) {
-      skyGrad.addColorStop(0, "#0f2446");
-      skyGrad.addColorStop(0.55, "#214b70");
-      skyGrad.addColorStop(1, "#3B8EA0");
-    } else {
-      skyGrad.addColorStop(0, "#0a1b3b");
-      skyGrad.addColorStop(0.4, "#153a6e");
-      skyGrad.addColorStop(0.76, "#2c7491");
-      skyGrad.addColorStop(1, "#5bb5bc");
-    }
-    ctx.fillStyle = skyGrad;
-    ctx.fillRect(0, 0, w, h);
-
-    // Drifting soft painterly washes that blend seamlessly
-    for (const m of this.mistClouds) {
-      const dx = Math.sin(t * m.speed + m.phase) * 24;
-      const dy = Math.cos(t * m.speed * 0.7 + m.phase) * 10;
-      const alphaScale = stormy ? 0.65 : 1.0;
-      this.drawSoftWash(ctx, m.x + dx, m.y + dy, m.rx, m.ry, m.rot, m.rgb, m.alpha * alphaScale);
-    }
-
-    // Subtle soft swirling mist arcs (feathered glow instead of hard lines)
-    ctx.save();
-    for (const r of this.swirlRibbons) {
-      const steps = 16;
-      const drift = t * r.speed;
-      for (let i = 0; i < steps; i++) {
-        const f = i / (steps - 1);
-        const fade = Math.sin(f * Math.PI);
-        const a = r.start + drift + f * r.span;
-        const px = r.cx + Math.cos(a) * r.r * (0.94 + f * 0.14);
-        const py = r.cy + Math.sin(a) * r.r * 0.72 * (0.94 + f * 0.14);
-        this.drawSoftWash(ctx, px, py, r.thick * 1.9, r.thick * 0.85, a + Math.PI / 2, r.rgb, r.alpha * fade);
-      }
-    }
-    ctx.restore();
-
-    // Soft twinkling stars with smooth ambient halos
-    const starVis = stormy ? 0.3 : overcast ? 0.6 : 1.0;
-    for (const st of this.stars) {
-      const twinkle = 0.78 + Math.sin(t * 1.5 + st.phase) * 0.22;
-      const rgb = st.warm ? "255, 240, 178" : "212, 242, 248";
-      this.drawSoftWash(ctx, st.x, st.y, st.haloR, st.haloR, 0, rgb, 0.34 * twinkle * starVis);
-      ctx.fillStyle = `rgba(255, 250, 230, ${0.88 * twinkle * starVis})`;
-      ctx.beginPath();
-      ctx.arc(st.x, st.y, st.r, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // Radiant golden crescent moon with velvety layered bloom
-    const mx = w * 0.85;
-    const my = h * 0.19;
-    const moonR = Math.min(w, h) * 0.052;
-
-    this.drawSoftWash(ctx, mx, my, moonR * 4.4, moonR * 4.4, 0, "245, 200, 96", 0.22);
-    this.drawSoftWash(ctx, mx, my, moonR * 2.5, moonR * 2.5, 0, "255, 232, 148", 0.34);
-
-    ctx.save();
-    ctx.fillStyle = "#fae07c";
-    ctx.beginPath();
-    ctx.arc(mx, my, moonR, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Soft blended shadow bite for crescent shape
-    const shadowGrad = ctx.createRadialGradient(
-      mx - moonR * 0.36, my - moonR * 0.16, moonR * 0.2,
-      mx - moonR * 0.34, my - moonR * 0.14, moonR * 0.86
-    );
-    shadowGrad.addColorStop(0, "rgba(18, 48, 92, 0.98)");
-    shadowGrad.addColorStop(0.82, "rgba(18, 48, 92, 0.95)");
-    shadowGrad.addColorStop(1, "rgba(18, 48, 92, 0)");
-    ctx.fillStyle = shadowGrad;
-    ctx.beginPath();
-    ctx.arc(mx - moonR * 0.34, my - moonR * 0.14, moonR * 0.88, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-  }
-
-  fmtHt(ft) {
-    if (this.state.isMetric) return `${(ft * 0.3048).toFixed(1)} m`;
-    return `${ft.toFixed(1)} ft`;
-  }
-
-  draw(t) {
-    const w = this.cachedW || this.canvas.getBoundingClientRect().width;
-    const h = this.cachedH || this.canvas.getBoundingClientRect().height;
-    if (!w || !h) return;
-    if (!this.mistClouds.length) this.seedScene(w, h);
-
-    const ctx = this.ctx;
-    ctx.clearRect(0, 0, w, h);
-
-    if (this.shaderCanvas) {
-      this.shaderCanvas.classList.toggle("active", this.state.viewMode === "pov" && Boolean(this.shaderPov?.available));
-    }
-
-    if (this.state.viewMode === "pov") {
-      this.drawPovView(ctx, w, h, t);
-    } else {
-      this.drawSideScaleView(ctx, w, h, t);
-    }
-  }
-
-  /**
-   * SIDE SCALE VIEW: Smoothly blended moonlit wave + hand-drawn 5'7" surfer.
-   */
-  drawSideScaleView(ctx, w, h, t) {
-    const H = Math.max(1, Math.min(16, this.state.waveHeightFt));
-    const period = Math.max(5, Math.min(20, this.state.periodS));
-    const isOffshore = this.state.windLabel === "Offshore";
-    const isOnshore = this.state.windLabel.includes("Onshore") || this.state.windLabel.includes("Chop");
-
-    // 1. Blended Moonlit Sky
-    this.drawBlendedSky(ctx, w, h, t);
-
-    const groundY = h * 0.855;
-    const topMargin = h * 0.14;
-    const maxScaleFt = Math.max(8, H + 2.5);
-    const pxPerFt = (groundY - topMargin) / maxScaleFt;
-
-    // 2. Soft misty distant coastal hills
-    ctx.save();
-    const hillGrad = ctx.createLinearGradient(0, groundY - 120, 0, groundY);
-    hillGrad.addColorStop(0, "rgba(12, 30, 56, 0.72)");
-    hillGrad.addColorStop(1, "rgba(10, 24, 46, 0.95)");
-    ctx.fillStyle = hillGrad;
-    ctx.beginPath();
-    ctx.moveTo(0, groundY);
-    for (let x = 0; x <= w; x += 36) {
-      const hill = Math.sin(x * 0.0042 + 0.8) * 32 + Math.cos(x * 0.01) * 14 + 44;
-      ctx.lineTo(x, groundY - hill - 18);
-    }
-    ctx.lineTo(w, groundY);
-    ctx.closePath();
-    ctx.fill();
-    ctx.restore();
-
-    // Horizon mist veil softening the hills into the sky
-    this.drawSoftWash(ctx, w * 0.5, groundY - 40, w * 0.65, 95, 0, "96, 178, 190", 0.22);
-
-    // 3. Smooth Blended Curling Wave Cross-Section (exact height = H ft)
-    const lipY = groundY - H * pxPerFt;
-    const steep = Math.max(0.28, Math.min(1.0, (period - 5) / 11 + H * 0.025));
-    const curlReach = Math.min(w * 0.22, (28 + H * 13) * steep);
-    const lipX = w * 0.61 - curlReach * 0.35;
-    const crestX = w * 0.64;
-    const sway = Math.sin(t * 1.7) * 3.0;
-
-    ctx.save();
-    ctx.beginPath();
-    ctx.moveTo(-20, h + 20);
-    ctx.lineTo(-20, groundY + 4);
-    ctx.lineTo(w * 0.22, groundY + 2);
-    ctx.bezierCurveTo(
-      w * 0.44, groundY,
-      w * 0.56, lipY + (groundY - lipY) * 0.42 + sway,
-      lipX, lipY + sway
-    );
-    ctx.quadraticCurveTo(
-      lipX - curlReach * 0.48, lipY + 6 + sway,
-      lipX - curlReach * 0.52, lipY + Math.min(68, H * pxPerFt * 0.38) + sway
-    );
-    ctx.quadraticCurveTo(
-      lipX - curlReach * 0.08, lipY + Math.min(34, H * pxPerFt * 0.2) + sway,
-      crestX, lipY + sway * 0.7
-    );
-    ctx.bezierCurveTo(
-      w * 0.78, lipY + (groundY - lipY) * 0.22 + sway,
-      w * 0.90, groundY - H * pxPerFt * 0.28,
-      w + 30, groundY - H * pxPerFt * 0.14
-    );
-    ctx.lineTo(w + 30, h + 20);
-    ctx.closePath();
-
-    const waveGrad = ctx.createLinearGradient(0, lipY, 0, h);
-    waveGrad.addColorStop(0, "#76E694");
-    waveGrad.addColorStop(0.16, "#46b4a6");
-    waveGrad.addColorStop(0.36, "#3B8EA0");
-    waveGrad.addColorStop(0.7, "#144b66");
-    waveGrad.addColorStop(1, "#092133");
-    ctx.fillStyle = waveGrad;
-    ctx.fill();
-    ctx.clip();
-
-    // Silky backlit subsurface glow right beneath the crest
-    this.drawSoftWash(ctx, lipX + 35, lipY + 34 + sway, curlReach * 1.45 + 110, Math.max(58, H * pxPerFt * 0.42), -0.18, "118, 230, 148", 0.45);
-    this.drawSoftWash(ctx, w * 0.56, groundY - (groundY - lipY) * 0.45, w * 0.22, Math.max(70, (groundY - lipY) * 0.52), -0.35, "59, 142, 160", 0.32);
-
-    // Subtle deep shadow inside the hollow curling pocket
-    this.drawSoftWash(ctx, lipX - 18, lipY + Math.min(82, H * pxPerFt * 0.42) + sway, 92, 66, 0.1, "7, 28, 46", 0.48);
-
-    // Softly blended flowing current ribbons curving up the wave face (NO hard lines!)
-    for (let i = 0; i < 14; i++) {
-      const f = i / 13;
-      const startY = groundY + 12 + f * 38;
-      const shift = Math.sin(t * 1.5 + i * 0.9) * 14;
-      const grad = ctx.createLinearGradient(w * 0.1, startY, crestX + 40, lipY + f * 60);
-      grad.addColorStop(0, "rgba(255, 255, 255, 0)");
-      grad.addColorStop(0.48, i % 3 === 0 ? "rgba(118, 230, 148, 0.14)" : "rgba(218, 248, 250, 0.12)");
-      grad.addColorStop(1, "rgba(255, 255, 255, 0)");
-      ctx.strokeStyle = grad;
-      ctx.lineWidth = isOnshore ? 16 : 22;
-      ctx.lineCap = "round";
-      ctx.beginPath();
-      ctx.moveTo(-20 + shift, startY);
-      ctx.quadraticCurveTo(w * 0.42, startY - 12, lipX + 18 + f * 24, lipY + 26 + f * (groundY - lipY) * 0.55 + sway);
-      ctx.stroke();
-    }
-
-    // Soft shimmering golden moon reflection blending across the trough
-    const reflectX = w * 0.80;
-    for (let i = 0; i < 16; i++) {
-      const ry = groundY + 6 + i * 6.5;
-      if (ry > h) break;
-      const rx = reflectX + Math.sin(t * 1.9 + i * 1.4) * (18 + i * 1.8);
-      this.drawSoftWash(ctx, rx, ry, 34 + i * 4.5, 5.5, 0, i % 2 === 0 ? "250, 224, 124" : "118, 230, 148", 0.22 - i * 0.01);
-    }
-    ctx.restore();
-
-    // 4. Soft Feathered Foam Crest & Misty Lip Spray (zero solid lines!)
-    const curlTipX = lipX - curlReach * 0.45;
-    const curlTipY = lipY + Math.min(46, H * pxPerFt * 0.28) + sway;
-    const foamCount = Math.min(24, Math.round(10 + H * 1.2));
-    for (let i = 0; i < foamCount; i++) {
-      const frac = i / foamCount;
-      const fx = crestX - frac * (crestX - curlTipX) + Math.sin(t * 2.4 + i) * 3;
-      const fy = lipY + Math.pow(frac, 1.5) * (curlTipY - lipY) + Math.cos(t * 2.1 + i) * 3 + sway;
-      const rad = 14 + (1 - Math.abs(frac - 0.5)) * 18 + H * 0.7;
-      this.drawSoftWash(ctx, fx, fy, rad * 1.35, rad * 0.78, -0.35 - frac * 1.1, "240, 252, 252", 0.34);
-    }
-
-    // Soft wispy offshore spray clouds dissolving into the night sky
-    if (isOffshore || H >= 5) {
-      const sprayCount = isOffshore ? 12 : 6;
-      for (let i = 0; i < sprayCount; i++) {
-        const cycle = (t * 0.55 + i / sprayCount) % 1;
-        const sx = lipX + cycle * (isOffshore ? 92 : 42) - (isOffshore ? 0 : 12);
-        const sy = lipY - Math.sin(cycle * Math.PI) * (isOffshore ? 36 : 16) + sway;
-        this.drawSoftWash(ctx, sx, sy, 20 + cycle * 26, 12 + cycle * 12, -0.3, "236, 250, 252", (1 - cycle) * 0.28);
-      }
-    }
-
-    // Gentle glowing surface haze right along the waterline
-    this.drawSoftWash(ctx, w * 0.34, groundY + 4, w * 0.48, 22, 0, "118, 230, 148", 0.14);
-
-    // 5. Cleanly Painted 5'7" Surfer & Shortboard
-    const surferX = w * 0.34;
-    const boardY = groundY - 3 + Math.sin(t * 1.9) * 2.5;
-    this.drawPaintedSurferAndBoard(ctx, surferX, boardY, pxPerFt, this.state.stance === "crouched", t);
-
-    // 6. Clean minimalist Scale Ruler
-    if (this.state.showRuler) {
-      this.drawCleanRuler(ctx, w, h, groundY, topMargin, pxPerFt, maxScaleFt, H, lipY + sway, surferX, boardY);
-    }
-  }
-
-  /**
-   * Draws an anatomically proportioned, softly shaded 5'7" surfer & 6'0" board.
-   */
-  drawPaintedSurferAndBoard(ctx, cx, boardY, pxPerFt, crouched, t) {
-    const surferFt = crouched ? 4.78 : 5.583;
-    const totalH = surferFt * pxPerFt;
-    const s = totalH / 220;
-    const breathe = Math.sin(t * 2.0) * 1.6 * s;
-
-    ctx.save();
-    ctx.translate(cx, boardY);
-    ctx.rotate(-0.04 + Math.sin(t * 1.5) * 0.012);
-
-    // Soft water glow & wake beneath the board
-    this.drawSoftWash(ctx, -10 * s, 7 * s, 78 * s, 14 * s, 0, "118, 230, 148", 0.32);
-    this.drawSoftWash(ctx, -56 * s, 9 * s, 46 * s, 9 * s, 0.08, "240, 252, 252", 0.36);
-
-    // --- Sculpted 6'0" Shortboard ---
-    const bLen = Math.max(96, 6.0 * pxPerFt * 0.96);
-    const bh = Math.max(6, 7.5 * s);
-    ctx.save();
-    ctx.beginPath();
-    ctx.moveTo(-bLen * 0.52, -bh * 0.25);
-    ctx.quadraticCurveTo(0, bh * 0.92, bLen * 0.52, -bh * 1.55);
-    ctx.quadraticCurveTo(bLen * 0.12, -bh * 0.2, -bLen * 0.52, -bh * 0.25);
-    ctx.closePath();
-    const bGrad = ctx.createLinearGradient(-bLen * 0.5, 0, bLen * 0.5, -bh);
-    bGrad.addColorStop(0, "#d7eaee");
-    bGrad.addColorStop(0.65, "#f4fbfc");
-    bGrad.addColorStop(1, "#76E694");
-    ctx.fillStyle = bGrad;
-    ctx.fill();
-
-    // Tail traction pad
-    ctx.fillStyle = "#0c2538";
-    ctx.fillRect(-bLen * 0.45, -bh * 0.36, bLen * 0.18, bh * 0.36);
-
-    // Thruster fin peeking under tail
-    ctx.fillStyle = "#0b2436";
-    ctx.beginPath();
-    ctx.moveTo(-bLen * 0.36, bh * 0.34);
-    ctx.lineTo(-bLen * 0.42, bh * 1.9);
-    ctx.lineTo(-bLen * 0.26, bh * 0.38);
-    ctx.closePath();
-    ctx.fill();
-    ctx.restore();
-
-    // --- Softly Shaded Anatomically Proportioned Surfer ---
-    ctx.save();
-    ctx.translate(0, -bh * 0.2);
-
-    const suitFill = "#0d2238";
-    const suitMid = "#246177";
-
-    const limb = (x1, y1, x2, y2, w1, w2, col) => {
-      const ang = Math.atan2(y2 - y1, x2 - x1);
-      const nx = -Math.sin(ang);
-      const ny = Math.cos(ang);
-      ctx.beginPath();
-      ctx.moveTo(x1 + nx * w1, y1 + ny * w1);
-      ctx.lineTo(x2 + nx * w2, y2 + ny * w2);
-      ctx.arc(x2, y2, w2, ang + Math.PI / 2, ang - Math.PI / 2, true);
-      ctx.lineTo(x1 - nx * w1, y1 - ny * w1);
-      ctx.arc(x1, y1, w1, ang - Math.PI / 2, ang + Math.PI / 2, true);
-      ctx.closePath();
-      ctx.fillStyle = col;
-      ctx.fill();
-    };
-
-    if (crouched) {
-      limb(-20 * s, -4 * s, -32 * s, -48 * s, 6.2 * s, 9.5 * s, suitFill);
-      limb(-32 * s, -48 * s, -12 * s, -94 * s, 9.8 * s, 12.8 * s, suitFill);
-      limb(22 * s, -4 * s, 32 * s, -52 * s, 6.2 * s, 9.5 * s, suitFill);
-      limb(32 * s, -52 * s, 6 * s, -96 * s, 9.8 * s, 12.8 * s, suitMid);
-
-      const tGrad = ctx.createLinearGradient(-16 * s, -168 * s, 24 * s, -90 * s);
-      tGrad.addColorStop(0, suitFill);
-      tGrad.addColorStop(0.75, "#25667c");
-      tGrad.addColorStop(1, "#3B8EA0");
-      ctx.beginPath();
-      ctx.moveTo(-14 * s, -88 * s);
-      ctx.quadraticCurveTo(-18 * s, -138 * s, -2 * s, -168 * s + breathe);
-      ctx.lineTo(24 * s, -162 * s + breathe);
-      ctx.quadraticCurveTo(22 * s, -126 * s, 16 * s, -90 * s);
-      ctx.closePath();
-      ctx.fillStyle = tGrad;
-      ctx.fill();
-
-      limb(-6 * s, -156 * s + breathe, -44 * s, -136 * s + breathe, 8.2 * s, 6.2 * s, suitFill);
-      limb(-44 * s, -136 * s + breathe, -68 * s, -122 * s + breathe, 5.8 * s, 4.4 * s, suitFill);
-      limb(18 * s, -154 * s + breathe, 52 * s, -142 * s + breathe, 8.2 * s, 6.2 * s, suitMid);
-      limb(52 * s, -142 * s + breathe, 82 * s, -150 * s + breathe, 5.8 * s, 4.2 * s, "#d9a982");
-
-      ctx.fillStyle = "#d9a982";
-      ctx.beginPath();
-      ctx.ellipse(18 * s, -192 * s + breathe, 13.5 * s, 16 * s, 0.22, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = "#141d2e";
-      ctx.beginPath();
-      ctx.ellipse(13 * s, -198 * s + breathe, 15.5 * s, 12.5 * s, 0.08, Math.PI * 0.92, Math.PI * 2.08);
-      ctx.fill();
-
-      // Soft ambient moonlight glow on upper edge (no hard solid line!)
-      this.drawSoftWash(ctx, 18 * s, -172 * s + breathe, 34 * s, 42 * s, 0.2, "118, 230, 148", 0.22);
-    } else {
-      limb(-18 * s, -3 * s, -22 * s, -54 * s, 6.0 * s, 9.2 * s, suitFill);
-      limb(-22 * s, -54 * s, -9 * s, -112 * s, 9.5 * s, 12.5 * s, suitFill);
-      limb(18 * s, -3 * s, 21 * s, -54 * s, 6.0 * s, 9.2 * s, suitFill);
-      limb(21 * s, -54 * s, 9 * s, -112 * s, 9.5 * s, 12.5 * s, suitMid);
-
-      ctx.fillStyle = "#d9a982";
-      ctx.beginPath();
-      ctx.ellipse(-14 * s, -2.5 * s, 10 * s, 3.8 * s, 0, 0, Math.PI * 2);
-      ctx.ellipse(22 * s, -2.5 * s, 10.5 * s, 3.8 * s, 0, 0, Math.PI * 2);
-      ctx.fill();
-
-      const tGrad = ctx.createLinearGradient(-22 * s, -176 * s, 22 * s, -106 * s);
-      tGrad.addColorStop(0, suitFill);
-      tGrad.addColorStop(0.55, "#1f556b");
-      tGrad.addColorStop(1, "#3B8EA0");
-      ctx.beginPath();
-      ctx.moveTo(-16 * s, -106 * s);
-      ctx.quadraticCurveTo(-20 * s, -148 * s, -22 * s, -176 * s + breathe);
-      ctx.lineTo(22 * s, -176 * s + breathe);
-      ctx.quadraticCurveTo(20 * s, -148 * s, 16 * s, -106 * s);
-      ctx.closePath();
-      ctx.fillStyle = tGrad;
-      ctx.fill();
-
-      // Subtle blended mint collar sheen
-      this.drawSoftWash(ctx, 2 * s, -176 * s + breathe, 22 * s, 6 * s, 0, "118, 230, 148", 0.55);
-
-      limb(-20 * s, -170 * s + breathe, -48 * s, -142 * s + breathe, 8.0 * s, 5.8 * s, suitFill);
-      limb(-48 * s, -142 * s + breathe, -74 * s, -128 * s + breathe, 5.4 * s, 4.0 * s, suitFill);
-      ctx.fillStyle = "#d9a982";
-      ctx.beginPath();
-      ctx.arc(-76 * s, -128 * s + breathe, 4.6 * s, 0, Math.PI * 2);
-      ctx.fill();
-
-      limb(20 * s, -170 * s + breathe, 48 * s, -146 * s + breathe, 8.0 * s, 5.8 * s, suitMid);
-      limb(48 * s, -146 * s + breathe, 78 * s, -140 * s + breathe, 5.4 * s, 4.0 * s, suitMid);
-      ctx.fillStyle = "#d9a982";
-      ctx.beginPath();
-      ctx.arc(80 * s, -140 * s + breathe, 4.6 * s, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.fillStyle = "#d9a982";
-      ctx.fillRect(-5.5 * s, -189 * s + breathe, 11 * s, 15 * s);
-      ctx.beginPath();
-      ctx.ellipse(3 * s, -203 * s + breathe, 13 * s, 16.5 * s, 0.08, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.fillStyle = "#161f30";
-      ctx.beginPath();
-      ctx.ellipse(-1 * s, -209 * s + breathe, 15.5 * s, 12.5 * s, -0.08, Math.PI * 0.85, Math.PI * 2.15);
-      ctx.fill();
-
-      // Soft ambient golden moonlight rim halo toward the wave side
-      this.drawSoftWash(ctx, 18 * s, -182 * s + breathe, 28 * s, 46 * s, 0.1, "249, 214, 92", 0.16);
-    }
-
-    ctx.restore();
-    ctx.restore();
-  }
-
-  drawCleanRuler(ctx, w, h, groundY, topMargin, pxPerFt, maxScaleFt, H, lipY, surferX, boardY) {
-    const rx = Math.max(58, w * 0.075);
-    const headFt = this.state.stance === "crouched" ? 4.78 : 5.583;
-    const headY = boardY - headFt * pxPerFt;
-
-    ctx.save();
-    ctx.strokeStyle = "rgba(255, 246, 204, 0.45)";
-    ctx.lineWidth = 1.4;
-    ctx.beginPath();
-    ctx.moveTo(rx, groundY);
-    ctx.lineTo(rx, topMargin - 10);
-    ctx.stroke();
-
-    ctx.font = "700 12px 'Futura', 'Avenir Next', sans-serif";
-    ctx.textAlign = "right";
-    ctx.textBaseline = "middle";
-    const step = maxScaleFt > 14 ? 2 : 1;
-    for (let ft = 0; ft <= Math.ceil(maxScaleFt); ft += step) {
-      const y = groundY - ft * pxPerFt;
-      if (y < topMargin - 14) continue;
-      ctx.strokeStyle = "rgba(255, 246, 204, 0.36)";
-      ctx.lineWidth = 1.2;
-      ctx.beginPath();
-      ctx.moveTo(rx - 5, y);
-      ctx.lineTo(rx + 5, y);
-      ctx.stroke();
-
-      ctx.fillStyle = "rgba(255, 248, 224, 0.88)";
-      const lbl = this.state.isMetric ? `${(ft * 0.3048).toFixed(1)}m` : `${ft} ft`;
-      ctx.fillText(lbl, rx - 12, y);
-    }
-
-    ctx.setLineDash([6, 6]);
-    ctx.strokeStyle = "rgba(249, 214, 92, 0.65)";
-    ctx.lineWidth = 1.4;
-    ctx.beginPath();
-    ctx.moveTo(rx, headY);
-    ctx.lineTo(Math.min(w - 40, surferX + 190), headY);
-    ctx.stroke();
-
-    ctx.strokeStyle = "rgba(118, 230, 148, 0.8)";
-    ctx.lineWidth = 1.6;
-    ctx.beginPath();
-    ctx.moveTo(rx, lipY);
-    ctx.lineTo(w * 0.64, lipY);
-    ctx.stroke();
-    ctx.setLineDash([]);
-
-    ctx.textAlign = "left";
-    ctx.shadowColor = "rgba(6, 16, 34, 0.82)";
-    ctx.shadowBlur = 10;
-
-    ctx.fillStyle = "#f9d65c";
-    ctx.fillText(
-      this.state.stance === "crouched" ? "CROUCHED · ~4'9\"" : "YOU · 5'7\" HEAD",
-      rx + 12,
-      headY - 12
-    );
-
-    ctx.fillStyle = "#76E694";
-    ctx.font = "800 13px 'Futura', 'Avenir Next', sans-serif";
-    ctx.fillText(`WAVE LIP · ${this.fmtHt(H)}`, w * 0.64 + 14, lipY - 4);
-    ctx.restore();
-  }
-
-  /**
-   * FIRST-PERSON PROCEDURAL SHADER VIEW (Zero photos!):
-   * WebGL GLSL raymarched barrel & moonlit starry sky runs on #waveShaderCanvas
-   * at 60fps for every exact wave height (1.0–16.0 ft). This Canvas2D pass layers
-   * ONLY the crisp foreground surfboard nose, rail spray, and height HUD.
-   */
-  drawPovView(ctx, w, h, t) {
-    const H = Math.max(1, Math.min(16, this.state.waveHeightFt));
-    const eyeFt = this.state.stance === "crouched" ? 4.45 : 5.25;
-    const shaderOk = this.shaderPov ? this.shaderPov.render(t, this.state) : false;
-
-    if (!shaderOk) {
-      // Safe fallback sky if a browser disables WebGL
-      this.drawBlendedSky(ctx, w, h, t);
-    }
-
-    // Subtle surfer balance sway matching camera bob in the GLSL shader
-    const bob = Math.sin(t * 1.85) * 4.5 + Math.cos(t * 1.1) * 2.0;
-    const sway = Math.sin(t * 0.95) * 7.5;
-
-    // 1. Crisp sculpted white shortboard nose (with mint stripe, stringer & carving spray)
-    const bx = w * 0.50 + sway;
-    const noseX = bx + w * 0.05;
-    const noseY = h * 0.72 + bob * 0.55;
-    const hw = Math.min(168, w * 0.145);
-
-    ctx.save();
-    // Luminous seafoam rail spray breaking around the front rails
-    this.drawSoftWash(ctx, bx - hw * 0.58, h * 0.90 + bob * 0.4, hw * 0.65, 22, -0.35, "240, 253, 253", 0.46);
-    this.drawSoftWash(ctx, bx + hw * 0.62, h * 0.91 + bob * 0.4, hw * 0.58, 18, 0.30, "236, 252, 252", 0.42);
-    this.drawSoftWash(ctx, noseX, h * 0.86 + bob * 0.4, hw * 0.72, 16, 0, "118, 230, 148", 0.24);
-
-    // Subtle water shadow cast forward by the board
-    ctx.fillStyle = "rgba(5, 20, 32, 0.34)";
-    ctx.beginPath();
-    ctx.moveTo(bx - hw - 10, h + 30);
-    ctx.quadraticCurveTo(noseX - hw * 0.45, h * 0.79 + bob * 0.4, noseX + 6, noseY + 8);
-    ctx.quadraticCurveTo(noseX + hw * 0.52, h * 0.79 + bob * 0.4, bx + hw + 14, h + 30);
-    ctx.closePath();
-    ctx.fill();
-
-    // Board deck body with smooth concave shading
-    const bGrad = ctx.createLinearGradient(bx - hw, h, noseX + hw * 0.4, noseY);
-    bGrad.addColorStop(0, "#b8d4dc");
-    bGrad.addColorStop(0.45, "#f0f9fa");
-    bGrad.addColorStop(0.85, "#dceff2");
-    bGrad.addColorStop(1, "#f7fcfd");
-
-    ctx.beginPath();
-    ctx.moveTo(bx - hw, h + 32);
-    ctx.quadraticCurveTo(noseX - hw * 0.48, h * 0.785 + bob * 0.45, noseX, noseY);
-    ctx.quadraticCurveTo(noseX + hw * 0.48, h * 0.785 + bob * 0.45, bx + hw, h + 32);
-    ctx.closePath();
-    ctx.fillStyle = bGrad;
-    ctx.fill();
-
-    ctx.save();
-    ctx.clip();
-    // Signature mint nose paint accent (#76E694)
-    const noseGrad = ctx.createLinearGradient(0, noseY, 0, noseY + 72);
-    noseGrad.addColorStop(0, "#76E694");
-    noseGrad.addColorStop(0.75, "rgba(118, 230, 148, 0.72)");
-    noseGrad.addColorStop(1, "rgba(118, 230, 148, 0)");
-    ctx.fillStyle = noseGrad;
-    ctx.fillRect(bx - hw, noseY - 10, hw * 2.2, 82);
-
-    // Classic center wooden stringer
-    ctx.strokeStyle = "rgba(59, 142, 160, 0.65)";
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.moveTo(noseX, noseY);
-    ctx.lineTo(bx, h + 32);
-    ctx.stroke();
-
-    // Soft moonlit highlight glint along right rail
-    this.drawSoftWash(ctx, noseX + hw * 0.34, h * 0.85 + bob * 0.4, 24, 68, 0.28, "255, 240, 185", 0.22);
-    ctx.restore();
-
-    // Re-trace surfboard outline cleanly (drawSoftWash replaced the active path)
-    ctx.beginPath();
-    ctx.moveTo(bx - hw, h + 32);
-    ctx.quadraticCurveTo(noseX - hw * 0.48, h * 0.785 + bob * 0.45, noseX, noseY);
-    ctx.quadraticCurveTo(noseX + hw * 0.48, h * 0.785 + bob * 0.45, bx + hw, h + 32);
-    ctx.strokeStyle = "rgba(11, 42, 48, 0.48)";
-    ctx.lineWidth = 2;
-    ctx.stroke();
-    ctx.restore();
-
-    // 2. Crisp unclipped dynamic HUD markers matching exact shader eye/wave geometry
-    if (this.state.showRuler) {
-      const horizonY = h * 0.505 + bob * 0.5;
-      // Map lip marker vertically in exact proportion to H relative to eyeFt
-      const fovScale = h * 0.056;
-      const lipY = Math.max(92, Math.min(h * 0.68, horizonY - (H - eyeFt) * fovScale));
-
-      ctx.save();
-      ctx.shadowColor = "rgba(6, 16, 34, 0.9)";
-      ctx.shadowBlur = 10;
-      ctx.font = "700 12px 'Futura', 'Avenir Next', sans-serif";
-
-      // Golden dashed eye-level horizon line
-      ctx.setLineDash([6, 6]);
-      ctx.strokeStyle = "rgba(249, 214, 92, 0.78)";
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.moveTo(w * 0.56, horizonY);
-      ctx.lineTo(w - 30, horizonY);
-      ctx.stroke();
-      ctx.setLineDash([]);
-
-      ctx.textAlign = "right";
-      ctx.fillStyle = "#f9d65c";
-      const eyeLabel = this.state.stance === "crouched"
-        ? `CROUCHED EYE LINE · ${this.fmtHt(eyeFt)}`
-        : `5'7" EYE LINE · ${this.fmtHt(eyeFt)}`;
-      ctx.fillText(eyeLabel, w - 34, horizonY - 12);
-
-      // Luminous mint vertical height ruler & wave lip marker
-      const rulerX = Math.max(64, w * 0.19);
-      const bottomY = Math.min(h - 94, Math.max(horizonY + 28, h * 0.58));
-      const topY = Math.min(bottomY - 14, lipY);
-
-      ctx.strokeStyle = "rgba(118, 230, 148, 0.85)";
-      ctx.lineWidth = 1.8;
-      ctx.beginPath();
-      ctx.moveTo(rulerX, topY);
-      ctx.lineTo(rulerX, bottomY);
-      ctx.stroke();
-
-      for (let i = 0; i <= 4; i++) {
-        const ty = topY + (i / 4) * (bottomY - topY);
-        ctx.beginPath();
-        ctx.moveTo(rulerX - 5, ty);
-        ctx.lineTo(rulerX + 5, ty);
-        ctx.stroke();
-      }
-
-      ctx.textAlign = "right";
-      ctx.fillStyle = "#76E694";
-      ctx.font = "800 13px 'Futura', 'Avenir Next', sans-serif";
-      ctx.fillText(`WAVE LIP · ${this.fmtHt(H)}`, rulerX - 12, Math.max(106, topY + 12));
-      ctx.restore();
-    }
+    if (!this.ready || !this.renderer || !this.camera) return;
+    const width = Math.max(1, this.container.clientWidth || window.innerWidth);
+    const height = Math.max(1, this.container.clientHeight || window.innerHeight);
+    this.camera.aspect = width / height;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(width, height);
   }
 
   start() {
-    this.resize();
     if (this.rafId) return;
+    this.resize();
+    this.lastTime = performance.now();
     const loop = (now) => {
-      this.draw((now - this.startTime) / 1000);
       this.rafId = requestAnimationFrame(loop);
+      if (!this.ready) return;
+      const dt = Math.min(0.05, (now - this.lastTime) / 1000);
+      this.lastTime = now;
+      this.simTime += dt;
+      this.updateWave();
+      if (this.state.viewMode === "fpv") {
+        this.updateFpvCamera();
+      } else {
+        this.controls.update();
+      }
+      this.renderer.render(this.scene, this.camera);
     };
     this.rafId = requestAnimationFrame(loop);
   }
@@ -823,5 +810,7 @@ export class WavePovRenderer {
   destroy() {
     this.stop();
     window.removeEventListener("resize", this.onResize);
+    if (this.controls) this.controls.dispose();
+    if (this.renderer) this.renderer.dispose();
   }
 }
