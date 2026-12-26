@@ -8,7 +8,7 @@
  *   - Full wave lifecycle along X: forming -> hollow barrel pocket -> crashing lip
  *   - 1st Person (5'7" standing / crouched eye height, riding out of the tube), Pocket, Side, and Orbit
  */
-import { buildSurferGeometry } from "./surferModel.js?v=crash1";
+import { buildSurferGeometry } from "./surferModel.js?v=surfer2";
 
 const G_FT = 32.174;
 const FAR_X = 300; // Mesh reaches past the fog line so the sea meets the sky at a true horizon

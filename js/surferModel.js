@@ -9,7 +9,6 @@
 const SUIT = [0.018, 0.075, 0.092];
 const PANEL = [0.055, 0.30, 0.38];
 const SKIN = [0.50, 0.29, 0.19];
-const HAIR = [0.045, 0.028, 0.02];
 
 const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -59,21 +58,21 @@ function buildBones(eye) {
   const shoulderMid = add(P.chest, mul(spine, 0.30));
   const shF = add(shoulderMid, mul(side, 0.56));
   const shB = add(shoulderMid, mul(side, -0.56));
-  const hipF = add(P.hips, [0.27, 0, 0.06]);
-  const hipB = add(P.hips, [-0.27, 0, -0.03]);
+  const hipF = add(P.hips, [0.23, 0, -0.03]);
+  const hipB = add(P.hips, [-0.21, 0, -0.08]);
 
   // Torso: pelvis, waist, rib cage, shoulder girdle
-  bone(hipF, hipB, 0.33, 0.33, SUIT, 0.16);
-  bone(P.hips, belly, 0.34, 0.33, SUIT, 0.16);
+  bone(hipF, hipB, 0.235, 0.235, SUIT, 0.14);
+  bone(add(P.hips, [0.02, 0, -0.06]), belly, 0.26, 0.31, SUIT, 0.16);
   bone(add(belly, mul(side, 0.12)), add(P.chest, mul(side, 0.20)), 0.33, 0.37, SUIT, 0.16);
   bone(add(belly, mul(side, -0.12)), add(P.chest, mul(side, -0.20)), 0.33, 0.37, SUIT, 0.16);
   bone(shF, shB, 0.23, 0.23, PANEL, 0.16);
 
-  // Neck and head (skull + jaw), looking down the line
+  // Neck and a plain sphere head
   const neck = add(shoulderMid, mul(norm(sub(P.head, shoulderMid)), 0.18));
   bone(neck, P.head, 0.19, 0.18, SKIN, 0.07);
-  bone(add(P.head, [-0.07, 0.07, 0.01]), add(P.head, [0.06, 0.09, -0.01]), 0.31, 0.29, SKIN, 0.06);
-  bone(add(P.head, [0.08, -0.10, -0.02]), add(P.head, [0.18, -0.20, -0.03]), 0.21, 0.15, SKIN, 0.09);
+  const skull = add(P.head, [0, 0.06, 0]);
+  bone(skull, skull, 0.36, 0.36, SKIN, 0.03);
 
   // Arms: leading hand points at the exit, trailing hand reaches for the wall
   const arm = (sh, hand, pole) => {
@@ -90,7 +89,7 @@ function buildBones(eye) {
   // Legs: knees over toes, back knee tucked toward the nose
   const leg = (hip, ankle, pole, toeX) => {
     const kn = joint(hip, ankle, 1.42, 1.36, pole);
-    bone(hip, kn, 0.335, 0.225, SUIT, 0.11);
+    bone(hip, kn, 0.255, 0.215, SUIT, 0.10);
     const calf = add(mix(kn, ankle, 0.32), [0, 0, 0.05]);
     bone(kn, calf, 0.215, 0.215, SUIT, 0.07);
     bone(calf, ankle, 0.205, 0.125, SUIT, 0.05);
@@ -103,7 +102,7 @@ function buildBones(eye) {
   leg(hipF, [0.62, 0.43, 0.10], [0.45, 0.35, -1], 0.14);
   leg(hipB, [-1.62, 0.43, 0.12], [0.55, 0.25, -1], 0.03);
 
-  return { bones, head: P.head };
+  return bones;
 }
 
 /** Distance to a tapered capsule. */
@@ -127,7 +126,7 @@ function bodyDist(bones, x, y, z) {
 
 /** Skins the posed body with surface nets. Returns a BufferGeometry with vertex colors. */
 export function buildSurferGeometry(THREE, eye) {
-  const { bones, head } = buildBones(eye);
+  const bones = buildBones(eye);
   const cell = 0.062;
   const lo = [1e9, 1e9, 1e9];
   const hi = [-1e9, -1e9, -1e9];
@@ -196,19 +195,12 @@ export function buildSurferGeometry(THREE, eye) {
         // Blend bone colors by proximity so suit seams stay clean
         let c = [0, 0, 0];
         let wSum = 0;
-        let skin = 0;
         for (const b of bones) {
           const w = Math.exp(-Math.max(-0.3, boneDist(b, x, y, z)) / 0.022);
           wSum += w;
-          if (b.color === SKIN) skin += w;
           c = add(c, mul(b.color, w));
         }
         c = mul(c, 1 / wSum);
-        // Short hair: crown and back of the head
-        const hx = x - head[0], hy = y - head[1];
-        if (skin / wSum > 0.5 && Math.hypot(hx, hy, z - head[2]) < 0.6) {
-          c = mix(c, HAIR, Math.max(0, Math.min(1, (hy - 0.13 - hx * 0.75) / 0.05)) * (hy > -0.14 ? 1 : 0));
-        }
         col.push(...c);
       }
     }
