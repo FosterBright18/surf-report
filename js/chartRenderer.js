@@ -5,7 +5,7 @@ import { SurfAnalyticsEngine } from "./surfAnalyticsEngine.js";
  * and the Aerial Satellite Polar Swell & Wind Compass Map.
  */
 export class ChartRenderer {
-  static FONT = "'Helvetica Neue', Helvetica, Arial, sans-serif";
+  static FONT = "'Futura', 'Futura PT', 'Avenir Next', 'Avenir', sans-serif";
   static tileCache = new Map();
 
   static getSatelliteTile(url, onLoadRedraw) {
@@ -39,7 +39,7 @@ export class ChartRenderer {
     // 1. Satellite Background
     ChartRenderer.drawAerialCoastlineBackground(ctx, w, h, spot, onAsyncTileRedraw);
 
-    ctx.fillStyle = "rgba(0, 0, 0, 0.38)";
+    ctx.fillStyle = "rgba(8, 20, 34, 0.28)";
     ctx.fillRect(0, 0, w, h);
 
     // 2. Dashed Concentric Polar Rings & Crosshairs
@@ -83,13 +83,13 @@ export class ChartRenderer {
     };
 
     const windLen = Math.min(0.88, 0.28 + (slot.windSpeedKmh / 45) * 0.6);
-    drawWedge(slot.windDir, windLen, 16, "rgba(76, 179, 255, 0.72)", "rgba(200, 230, 255, 0.9)");
+    drawWedge(slot.windDir, windLen, 16, "rgba(56, 189, 248, 0.68)", "rgba(186, 230, 253, 0.85)");
 
     const secLen = Math.min(0.85, 0.25 + (slot.secSwellHeightM / 3.2) * 0.6);
-    drawWedge(slot.secSwellDir, secLen, 14, "rgba(255, 164, 43, 0.8)", "rgba(255, 226, 184, 0.9)");
+    drawWedge(slot.secSwellDir, secLen, 14, "rgba(250, 204, 21, 0.78)", "rgba(254, 240, 138, 0.9)");
 
     const priLen = Math.min(0.92, 0.34 + (slot.swellHeightM / 3.2) * 0.6);
-    drawWedge(slot.swellDir, priLen, 18, "rgba(30, 215, 96, 0.85)", "rgba(214, 255, 228, 0.95)");
+    drawWedge(slot.swellDir, priLen, 18, "rgba(249, 115, 22, 0.85)", "rgba(255, 237, 213, 0.95)");
 
     // 4. Solid White Outer Compass Circle
     ctx.strokeStyle = "#ffffff";
@@ -239,9 +239,9 @@ export class ChartRenderer {
     const yForVal = (v) => padT + plotH - ((v - minH) / rangeH) * plotH;
 
     const grad = ctx.createLinearGradient(0, padT, 0, padT + plotH);
-    grad.addColorStop(0, "rgba(30, 215, 96, 0.42)");
-    grad.addColorStop(0.6, "rgba(30, 215, 96, 0.14)");
-    grad.addColorStop(1, "rgba(30, 215, 96, 0)");
+    grad.addColorStop(0, "rgba(11, 42, 48, 0.34)");
+    grad.addColorStop(0.6, "rgba(59, 142, 160, 0.22)");
+    grad.addColorStop(1, "rgba(59, 142, 160, 0.02)");
 
     ctx.beginPath();
     points.forEach((p, idx) => {
@@ -263,7 +263,7 @@ export class ChartRenderer {
       if (idx === 0) ctx.moveTo(px, py);
       else ctx.lineTo(px, py);
     });
-    ctx.strokeStyle = "#1ed760";
+    ctx.strokeStyle = "#0B2A30";
     ctx.lineWidth = 2.6;
     ctx.lineJoin = "round";
     ctx.stroke();
@@ -276,16 +276,16 @@ export class ChartRenderer {
       const px = xForTs(hl.time);
       const py = yForVal(v);
 
-      ctx.fillStyle = "#1ed760";
+      ctx.fillStyle = "#0B2A30";
       ctx.beginPath();
       ctx.arc(px, py, 3.6, 0, Math.PI * 2);
       ctx.fill();
-      ctx.strokeStyle = "#181818";
+      ctx.strokeStyle = "#76E694";
       ctx.lineWidth = 1.5;
       ctx.stroke();
 
       const unit = isMetric ? "m" : "ft";
-      ctx.fillStyle = "#FFFFFF";
+      ctx.fillStyle = "#0B2A30";
       ctx.fillText(`${hl.type} ${v.toFixed(1)}${unit}`, px, py - 9);
     }
 
@@ -301,7 +301,7 @@ export class ChartRenderer {
       ctx.setLineDash([]);
     }
 
-    ctx.fillStyle = "#b3b3b3";
+    ctx.fillStyle = "rgba(11, 42, 48, 0.78)";
     ctx.font = `700 10px ${ChartRenderer.FONT}`;
     for (let i = 0; i < hourly24.length; i += 6) {
       const x = xForTs(hourly24[i].timestamp);
@@ -345,7 +345,7 @@ export class ChartRenderer {
     const barW = Math.max(3, barStep - 2.5);
 
     // Subtle baseline rule
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.16)";
+    ctx.strokeStyle = "rgba(11, 42, 48, 0.25)";
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(padL, padT + plotH);
@@ -366,17 +366,23 @@ export class ChartRenderer {
         ctx.fillStyle = "#FFFFFF";
       } else {
         ctx.fillStyle =
-          q === "EPIC" ? "#1ed760"
-          : q === "GOOD" ? "#14833b"
-          : q === "FAIR" ? "#8a8a8a"
-          : "#4a4a4a";
+          q === "EPIC" ? "#0B2A30"
+          : q === "GOOD" ? "#1E6676"
+          : q === "FAIR" ? "#3B8EA0"
+          : "rgba(11, 42, 48, 0.26)";
       }
 
       ctx.fillRect(x, y, barW, barH);
 
+      if (isSelected) {
+        ctx.strokeStyle = "#0B2A30";
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(x, y, barW, barH);
+      }
+
       if (idx % 8 === 0) {
         const dName = new Date(item.slot.timestamp).toLocaleDateString([], { weekday: "short" });
-        ctx.fillStyle = "#b3b3b3";
+        ctx.fillStyle = "rgba(11, 42, 48, 0.78)";
         ctx.font = `700 10px ${ChartRenderer.FONT}`;
         ctx.textAlign = "left";
         ctx.fillText(dName, x, h - 5);

@@ -1,19 +1,10 @@
 import { SPOTS } from "./spotsData.js";
 import { MarineApiClient } from "./marineApiClient.js?v=tidefix1";
 import { SurfAnalyticsEngine } from "./surfAnalyticsEngine.js?v=tidefix1";
-import { ChartRenderer } from "./chartRenderer.js?v=library1";
+import { ChartRenderer } from "./chartRenderer.js?v=bands1";
 import { SurfCamsData } from "./surfCamsData.js";
 import { WavePovRenderer } from "./wavePovRenderer.js?v=surfer2";
 
-// Cover art and header tint for each region
-const REGION_COLORS = {
-  "Florida": ["#1e8a7a", "#0b3b52"],
-  "LA & SoCal": ["#b4552d", "#5b1f4a"],
-  "NorCal": ["#3f6f9e", "#16263f"],
-  "Hawaii": ["#b03a5b", "#3d1a5e"],
-  "East Coast": ["#4a5fc1", "#1a1f4f"],
-  "Gulf & PNW": ["#4f7f4a", "#173528"]
-};
 const PLAY_STEP_MS = 900;
 
 /**
@@ -380,7 +371,7 @@ export class AppController {
     }
 
     const tag = hasOverride ? `${htStr} custom` : `${this.lastAnalysis.minFaceFt}–${this.lastAnalysis.maxFaceFt} ft live`;
-    document.getElementById("povSpotHeading").textContent = `${this.currentSpot.name} · ${tag}`;
+    document.getElementById("povSpotHeading").textContent = `${this.currentSpot.name}, ${tag}`;
 
     const windMeta = this.isMetric
       ? `${Math.round(Math.abs(activeWindKt) * 1.852)} km/h ${wDir}`
@@ -413,9 +404,7 @@ export class AppController {
       row.className = `spot-row ${spot.id === this.currentSpot.id ? "selected" : ""}`;
       const isFav = this.favorites.includes(spot.id);
 
-      const [c1, c2] = REGION_COLORS[spot.region] || REGION_COLORS["Florida"];
       row.innerHTML = `
-        <div class="cover" style="--c1: ${c1}; --c2: ${c2};"></div>
         <div class="spot-row-text">
           <div class="spot-row-title">${spot.name}</div>
           <div class="spot-row-sub">${spot.region} · ${spot.bottomType}</div>
@@ -444,9 +433,6 @@ export class AppController {
     document.getElementById("navSpotName").textContent = spot.name;
     document.getElementById("navSpotRegion").textContent = spot.region;
     if (!forceRefresh) document.getElementById("mainView").scrollTop = 0;
-    const [c1, c2] = REGION_COLORS[spot.region] || REGION_COLORS["Florida"];
-    document.documentElement.style.setProperty("--c1", c1);
-    document.documentElement.style.setProperty("--c2", c2);
 
     const instantBundle = MarineApiClient.getInstantBundle(spot, forceRefresh);
     this.bundle = instantBundle;
@@ -515,7 +501,7 @@ export class AppController {
     const spot = this.currentSpot;
     const camData = SurfCamsData.getCamsForSpot(spot);
 
-    document.getElementById("camsTitle").textContent = `Surf Cams · ${spot.name}`;
+    document.getElementById("camsTitle").textContent = `Surf Cams near ${spot.name}`;
     document.getElementById("camsStatusNote").textContent = camData.hasCuratedCam
       ? "Verified public cam links available"
       : "Regional cam portals + custom embed";
@@ -788,7 +774,6 @@ export class AppController {
         : `${Math.round(a.windMph)}mph ${a.windLabel}`;
 
       tr.innerHTML = `
-        <td class="col-num">${isActive ? '<span class="eq"><i></i><i></i><i></i></span>' : i / 3 + 1}</td>
         <td class="col-time"><b>${timeStr}</b></td>
         <td><b>${faceStr}</b></td>
         <td>${swellStr}</td>

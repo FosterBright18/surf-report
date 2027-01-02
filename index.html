@@ -4,8 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Swell — Surf Report, Live Cams &amp; 5'7" Wave View</title>
-  <meta name="theme-color" content="#000000" />
-  <link rel="stylesheet" href="./styles.css?v=library1" />
+  <meta name="theme-color" content="#0B2A30" />
+  <link rel="stylesheet" href="./styles.css?v=bands1" />
   <script type="importmap">
     {
       "imports": {
@@ -19,20 +19,22 @@
   <div class="app" id="app">
     <header class="top-nav">
       <div class="nav-left">
-        <div class="brand">
-          <span class="brand-mark cover" aria-hidden="true"></span>
-          <span class="brand-name">Swell</span>
-        </div>
         <button class="brand-spot-btn" id="btnOpenSpots">
           <span id="navSpotName">Melbourne Shores</span>
           <span class="nav-region" id="navSpotRegion">Florida</span>
           <span class="caret">▾</span>
         </button>
+        <nav class="section-links" aria-label="Sections">
+          <a href="#forecastSection">Forecast</a>
+          <a href="#infoSection">Conditions</a>
+          <a href="#chartsSection">Charts</a>
+          <a href="#camsSection">Live Cams</a>
+        </nav>
       </div>
       <div class="nav-right">
         <button id="btnResetNow" class="ghost-btn" style="display: none;">Back to Live</button>
         <button id="btnUnits" class="ghost-btn" title="Switch units">FT / MPH / °F</button>
-        <button id="btnRefresh" class="ghost-btn" title="Refresh Live Buoy &amp; Weather" aria-label="Refresh">↻</button>
+        <button id="btnRefresh" class="ghost-btn" title="Refresh Live Buoy &amp; Weather" aria-label="Refresh">Refresh</button>
       </div>
     </header>
 
@@ -40,7 +42,7 @@
     <div class="drawer-backdrop" id="drawerBackdrop"></div>
     <aside class="drawer" id="mainDrawer" aria-label="Surf breaks">
       <div class="drawer-header">
-        <h2>Your Beaches <span>114 spots</span></h2>
+        <h2>Beaches <span>114 spots</span></h2>
         <button id="btnCloseDrawer" class="ghost-btn" aria-label="Close">✕</button>
       </div>
 
@@ -61,15 +63,15 @@
     </aside>
 
     <main class="main-view" id="mainView">
-      <div class="hero">
+      <div class="band band-blue hero">
         <div class="alert-line" id="alertBanner"></div>
         <div class="hero-row">
-          <div class="cover" aria-hidden="true"></div>
           <div class="hero-main">
-            <span class="eyebrow">Surf Report</span>
             <h1 id="spotTitle">Melbourne Shores</h1>
-            <p class="hero-call" id="amateurSummary">Loading the latest forecast.</p>
+            <button class="fav-btn" id="heroFavBtn" title="Save Favorite" aria-label="Save favorite">★</button>
             <div class="hero-meta" id="spotSubtitle">Florida · Sand &amp; Coquina Beachbreak · Live Now</div>
+            <p class="hero-call" id="amateurSummary">Loading the latest forecast.</p>
+            <button class="cta" id="btnOpenWavePov">Open 5'7" Wave View</button>
           </div>
           <div class="hero-height">
             <div class="big-range" id="heroSurfRange">3–4 ft</div>
@@ -78,21 +80,11 @@
         </div>
       </div>
 
-      <div class="action-row">
-        <button class="wave-btn" id="btnOpenWavePov">
-          <span class="play-circle"><svg class="icon-play" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.2v15.6a.8.8 0 0 0 1.2.7l13-7.8a.8.8 0 0 0 0-1.4l-13-7.8A.8.8 0 0 0 7 4.2z"/></svg></span>
-          Open 5'7" Wave View
-        </button>
-        <button class="fav-btn" id="heroFavBtn" title="Save Favorite" aria-label="Save favorite">★</button>
-        <nav class="chips" aria-label="Sections">
-          <a class="chip" href="#forecastSection">Forecast</a>
-          <a class="chip" href="#infoSection">Conditions</a>
-          <a class="chip" href="#chartsSection">Charts</a>
-          <a class="chip" href="#camsSection">Live Cams</a>
-        </nav>
+      <div class="wave-seam" style="background: #3B8EA0;" aria-hidden="true">
+        <svg viewBox="0 0 1440 72" preserveAspectRatio="none"><path d="M0,44 C320,84 760,-10 1440,38 L1440,72 L0,72 Z" fill="#76E694"></path></svg>
       </div>
 
-      <section class="section" id="forecastSection">
+      <section class="band band-green" id="forecastSection">
         <div class="section-heading">
           <h2>7-Day Forecast</h2>
           <span class="section-note" id="telemetryStatus">Live NOAA + Open-Meteo</span>
@@ -102,7 +94,6 @@
           <table class="open-table">
             <thead>
               <tr>
-                <th class="col-num">#</th>
                 <th>Time</th>
                 <th>Face</th>
                 <th>Primary Swell</th>
@@ -117,7 +108,11 @@
         </div>
       </section>
 
-      <section class="section" id="infoSection">
+      <div class="wave-seam" style="background: #76E694;" aria-hidden="true">
+        <svg viewBox="0 0 1440 72" preserveAspectRatio="none"><path d="M0,26 C440,78 960,-8 1440,42 L1440,72 L0,72 Z" fill="#3B8EA0"></path></svg>
+      </div>
+
+      <section class="band band-blue" id="infoSection">
         <div class="section-heading">
           <h2>Surf &amp; Beach Conditions</h2>
           <span class="section-note" id="infoTimeNote">Live ocean &amp; weather readout</span>
@@ -191,7 +186,11 @@
         </div>
       </section>
 
-      <section class="section" id="chartsSection">
+      <div class="wave-seam" style="background: #3B8EA0;" aria-hidden="true">
+        <svg viewBox="0 0 1440 72" preserveAspectRatio="none"><path d="M0,40 C380,-6 920,82 1440,26 L1440,72 L0,72 Z" fill="#76E694"></path></svg>
+      </div>
+
+      <section class="band band-green" id="chartsSection">
         <div class="section-heading">
           <h2>Tides, Surf &amp; Swell Direction</h2>
           <span class="section-note">Click any hour or bar to inspect</span>
@@ -217,10 +216,10 @@
                 <canvas id="swellCanvas"></canvas>
               </div>
               <div class="compass-legend">
-                <span><i class="legend-swatch" style="background: #1ed760;"></i>Epic</span>
-                <span><i class="legend-swatch" style="background: #14833b;"></i>Good</span>
-                <span><i class="legend-swatch" style="background: #8a8a8a;"></i>Fair</span>
-                <span><i class="legend-swatch" style="background: #4a4a4a;"></i>Poor</span>
+                <span><i class="legend-swatch" style="background: #0B2A30;"></i>Epic</span>
+                <span><i class="legend-swatch" style="background: #1E6676;"></i>Good</span>
+                <span><i class="legend-swatch" style="background: #3B8EA0;"></i>Fair</span>
+                <span><i class="legend-swatch" style="background: rgba(11, 42, 48, 0.26);"></i>Poor</span>
                 <span><i class="legend-swatch" style="background: #ffffff;"></i>Selected</span>
               </div>
             </div>
@@ -235,17 +234,15 @@
               <canvas id="swellMapCanvas"></canvas>
             </div>
             <div class="compass-legend">
-              <span><i class="legend-swatch" style="background: #1ed760;"></i>Primary Swell</span>
-              <span><i class="legend-swatch" style="background: #ffa42b;"></i>Secondary</span>
-              <span><i class="legend-swatch" style="background: #4cb3ff;"></i>Wind</span>
+              <span><i class="legend-swatch" style="background: #f97316;"></i>Primary Swell</span>
+              <span><i class="legend-swatch" style="background: #facc15;"></i>Secondary</span>
+              <span><i class="legend-swatch" style="background: #38bdf8;"></i>Wind</span>
               <span><b>↑</b> Offshore</span>
             </div>
           </div>
         </div>
-      </section>
 
-      <section class="section" id="telemetrySection">
-        <div class="section-heading">
+        <div class="section-heading sub" id="telemetrySection">
           <h2>Swell Trains</h2>
         </div>
         <div class="physics-row">
@@ -269,9 +266,13 @@
         </div>
       </section>
 
-      <section class="section" id="camsSection">
+      <div class="wave-seam" style="background: #76E694;" aria-hidden="true">
+        <svg viewBox="0 0 1440 72" preserveAspectRatio="none"><path d="M0,34 C420,82 1020,-12 1440,36 L1440,72 L0,72 Z" fill="#3B8EA0"></path></svg>
+      </div>
+
+      <section class="band band-blue" id="camsSection">
         <div class="section-heading">
-          <h2 id="camsTitle">Surf Cams · Melbourne Shores</h2>
+          <h2 id="camsTitle">Surf Cams near Melbourne Shores</h2>
           <span class="section-note" id="camsStatusNote">Public portals + custom YouTube embed</span>
         </div>
         <div class="cams-layout">
@@ -290,7 +291,7 @@
                 class="open-input"
                 placeholder="Paste YouTube Live or embed URL for this spot..."
               />
-              <button type="submit" class="cta-green">Load Cam</button>
+              <button type="submit" class="cta">Load Cam</button>
               <button type="button" id="camClearBtn" class="ghost-btn" style="display: none;">Clear</button>
             </form>
 
@@ -314,11 +315,8 @@
 
     <footer class="player" aria-label="Forecast player">
       <div class="player-spot">
-        <div class="cover" aria-hidden="true"></div>
-        <div>
-          <div class="player-name" id="playerName">Melbourne Shores</div>
-          <div class="player-when" id="playerWhen">Live Now</div>
-        </div>
+        <div class="player-name" id="playerName">Melbourne Shores</div>
+        <div class="player-when" id="playerWhen">Live Now</div>
       </div>
       <div class="player-controls">
         <div class="player-buttons">
@@ -352,8 +350,7 @@
 
     <div class="pov-hud-top">
       <div class="pov-title-block">
-        <span class="pov-eyebrow">LIVE WAVE SIMULATION · 5'7" SURFER SCALE</span>
-        <h2 id="povSpotHeading">Melbourne Shores · 3–4 ft</h2>
+        <h2 id="povSpotHeading">Melbourne Shores, 3–4 ft</h2>
       </div>
 
       <div class="pov-actions">
@@ -363,8 +360,8 @@
         <button class="pov-btn" data-pov-mode="orbit" id="btnModeOrbit">Orbit</button>
         <button class="pov-btn active" id="btnToggleStance">Crouch</button>
         <button class="pov-btn" id="btnPovControlsToggle" title="Toggle Physics Knobs">Knobs</button>
-        <button class="pov-btn" id="btnPovFullscreen" title="Browser Fullscreen">⛶ Fullscreen</button>
-        <button class="pov-btn pov-close" id="btnCloseWavePov" title="Close (Esc)">✕</button>
+        <button class="pov-btn" id="btnPovFullscreen" title="Browser Fullscreen">Fullscreen</button>
+        <button class="pov-btn pov-close" id="btnCloseWavePov" title="Close (Esc)">Close</button>
       </div>
 
       <aside class="pov-controls" id="povControls">
@@ -422,6 +419,6 @@
     </div>
   </div>
 
-  <script type="module" src="./js/main.js?v=library1"></script>
+  <script type="module" src="./js/main.js?v=bands1"></script>
 </body>
 </html>
