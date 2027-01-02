@@ -1,9 +1,20 @@
 import { SPOTS } from "./spotsData.js";
 import { MarineApiClient } from "./marineApiClient.js?v=tidefix1";
 import { SurfAnalyticsEngine } from "./surfAnalyticsEngine.js?v=tidefix1";
-import { ChartRenderer } from "./chartRenderer.js";
+import { ChartRenderer } from "./chartRenderer.js?v=library1";
 import { SurfCamsData } from "./surfCamsData.js";
 import { WavePovRenderer } from "./wavePovRenderer.js?v=surfer2";
+
+// Cover art and header tint for each region
+const REGION_COLORS = {
+  "Florida": ["#1e8a7a", "#0b3b52"],
+  "LA & SoCal": ["#b4552d", "#5b1f4a"],
+  "NorCal": ["#3f6f9e", "#16263f"],
+  "Hawaii": ["#b03a5b", "#3d1a5e"],
+  "East Coast": ["#4a5fc1", "#1a1f4f"],
+  "Gulf & PNW": ["#4f7f4a", "#173528"]
+};
+const PLAY_STEP_MS = 900;
 
 /**
  * Orchestrates spot selection, unit toggling, instant 0ms chart rendering,
@@ -26,6 +37,7 @@ export class AppController {
     this.lastAnalysis = null;
     this.lastSlot = null;
     this.povOverrides = {};
+    this.playTimer = null;
     this.povRenderer = new WavePovRenderer(document.getElementById("wavePovContainer"));
 
     this.bindEvents();
@@ -71,9 +83,16 @@ export class AppController {
     };
 
     document.getElementById("btnOpenSpots").addEventListener("click", () => toggleDrawer(true));
-    document.getElementById("btnOpenDrawer2").addEventListener("click", () => toggleDrawer(true));
     document.getElementById("btnCloseDrawer").addEventListener("click", () => toggleDrawer(false));
     backdrop.addEventListener("click", () => toggleDrawer(false));
+
+    document.getElementById("playerPrev").addEventListener("click", () => this.stepHour(-1));
+    document.getElementById("playerNext").addEventListener("click", () => this.stepHour(1));
+    document.getElementById("playerPlay").addEventListener("click", () => this.setForecastPlaying(!this.playTimer));
+    document.getElementById("playerScrub").addEventListener("input", (e) => {
+      const slot = this.bundle?.hourly[this.selectedDayIndex * 24 + Number(e.target.value)];
+      if (slot) this.selectTimestamp(slot.timestamp, false);
+    });
 
     document.getElementById("heroFavBtn").addEventListener("click", (e) => {
       this.toggleFavorite(this.currentSpot.id, e);
@@ -128,6 +147,7 @@ export class AppController {
     const loadingText = document.getElementById("povLoadingText");
 
     const openPov = async () => {
+      this.setForecastPlaying(false);
       this.povOverrides = {};
       overlay.classList.add("open");
       overlay.setAttribute("aria-hidden", "false");
@@ -229,6 +249,47 @@ export class AppController {
       this.povOverrides = {};
       this.syncWavePov();
     });
+  }
+
+  // Moves the selected hour. Returns false at either end of the forecast.
+  stepHour(delta) {
+    if (!this.bundle) return false;
+    const idx = this.bundle.hourly.findIndex(h => h.timestamp === this.activeSlotTimestamp);
+    const next = this.bundle.hourly[idx + delta];
+    if (idx < 0 || !next) return false;
+    this.selectTimestamp(next.timestamp, false);
+    return true;
+  }
+
+  setForecastPlaying(on) {
+    clearInterval(this.playTimer);
+    this.playTimer = on
+      ? setInterval(() => { if (!this.stepHour(1)) this.setForecastPlaying(false); }, PLAY_STEP_MS)
+      : null;
+    document.getElementById("app").classList.toggle("is-playing", on);
+    const btn = document.getElementById("playerPlay");
+    btn.title = on ? "Pause" : "Play through the forecast";
+    btn.setAttribute("aria-label", btn.title);
+  }
+
+  renderPlayer(timeLabel, rangeStr, analysis) {
+    const day = this.bundle.hourly.slice(this.selectedDayIndex * 24, (this.selectedDayIndex + 1) * 24);
+    const hour = Math.max(0, day.findIndex(h => h.timestamp === this.activeSlotTimestamp));
+    const last = Math.max(1, day.length - 1);
+    const fmt = (slot) => new Date(slot.timestamp).toLocaleTimeString([], { hour: "numeric" });
+
+    document.getElementById("playerName").textContent = this.currentSpot.name;
+    document.getElementById("playerWhen").textContent = timeLabel;
+    document.getElementById("playerRange").textContent = rangeStr;
+    document.getElementById("playerQuality").textContent = `${analysis.qualityClass} · ${"★".repeat(analysis.stars)}`;
+    document.getElementById("playerStart").textContent = fmt(day[0]);
+    document.getElementById("playerEnd").textContent = fmt(day[day.length - 1]);
+
+    const scrub = document.getElementById("playerScrub");
+    scrub.max = String(last);
+    scrub.value = String(hour);
+    scrub.setAttribute("aria-valuetext", fmt(day[hour]));
+    scrub.style.setProperty("--p", `${(hour / last) * 100}%`);
   }
 
   syncWavePov() {
@@ -352,12 +413,14 @@ export class AppController {
       row.className = `spot-row ${spot.id === this.currentSpot.id ? "selected" : ""}`;
       const isFav = this.favorites.includes(spot.id);
 
+      const [c1, c2] = REGION_COLORS[spot.region] || REGION_COLORS["Florida"];
       row.innerHTML = `
-        <div>
+        <div class="cover" style="--c1: ${c1}; --c2: ${c2};"></div>
+        <div class="spot-row-text">
           <div class="spot-row-title">${spot.name}</div>
           <div class="spot-row-sub">${spot.region} · ${spot.bottomType}</div>
         </div>
-        <button class="fav-btn ${isFav ? "active" : ""}">★</button>
+        <button class="fav-btn ${isFav ? "active" : ""}" aria-label="Save ${spot.name}">★</button>
       `;
 
       row.addEventListener("click", () => {
@@ -380,6 +443,10 @@ export class AppController {
   async loadSpot(spot, forceRefresh) {
     document.getElementById("navSpotName").textContent = spot.name;
     document.getElementById("navSpotRegion").textContent = spot.region;
+    if (!forceRefresh) document.getElementById("mainView").scrollTop = 0;
+    const [c1, c2] = REGION_COLORS[spot.region] || REGION_COLORS["Florida"];
+    document.documentElement.style.setProperty("--c1", c1);
+    document.documentElement.style.setProperty("--c2", c2);
 
     const instantBundle = MarineApiClient.getInstantBundle(spot, forceRefresh);
     this.bundle = instantBundle;
@@ -415,6 +482,7 @@ export class AppController {
   }
 
   setToLiveNow() {
+    this.setForecastPlaying(false);
     if (!this.bundle?.hourly?.length) return;
     const nowMs = Date.now();
     let bestIdx = 0;
@@ -478,13 +546,14 @@ export class AppController {
 
     if (camData.customEmbedUrl) {
       input.value = camData.customEmbedUrl;
-      iframe.src = camData.customEmbedUrl;
+      // Only set when it changes, so stepping through hours does not restart the stream
+      if (iframe.getAttribute("src") !== camData.customEmbedUrl) iframe.src = camData.customEmbedUrl;
       iframe.style.display = "block";
       emptyState.style.display = "none";
       clearBtn.style.display = "inline-flex";
     } else {
       input.value = "";
-      iframe.src = "";
+      iframe.removeAttribute("src");
       iframe.style.display = "none";
       emptyState.style.display = "block";
       clearBtn.style.display = "none";
@@ -506,7 +575,7 @@ export class AppController {
       ? "Live Now"
       : new Date(slot.timestamp).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" });
 
-    // Hero Band
+    // Header
     document.getElementById("spotTitle").textContent = spot.name;
     document.getElementById("spotSubtitle").textContent = `${spot.region} · ${spot.bottomType} · ${timeLabel}`;
     document.getElementById("infoTimeNote").textContent = `Viewing: ${timeLabel}`;
@@ -520,8 +589,9 @@ export class AppController {
 
     const qBadge = document.getElementById("heroQualityBadge");
     qBadge.textContent = `${a.qualityClass} · ${"★".repeat(a.stars)}`;
+    this.renderPlayer(timeLabel, rangeStr, a);
 
-    // Row 2: Blue Information Panel
+    // Surf conditions
     document.getElementById("tileBoardRec").textContent = a.boardRec;
     document.getElementById("tileWaveScale").textContent = a.humanScale;
     document.getElementById("tileSurfaceNote").textContent = `${a.windLabel} surface texture`;
@@ -583,7 +653,7 @@ export class AppController {
     document.getElementById("wxSunset").textContent = `Set ${ss}`;
     document.getElementById("wxSunrise").textContent = `Rise ${sr}`;
 
-    // Row 3: Swell Trains & Wave Physics
+    // Swell Trains & Wave Physics
     document.getElementById("tideStationLabel").textContent = `NOAA #${spot.noaaStationId}`;
     document.getElementById("mapCoordsLabel").textContent = `${spot.lat.toFixed(2)}°N, ${Math.abs(spot.lon).toFixed(2)}°W`;
     document.getElementById("advAlign").textContent = a.swellAlignLabel;
@@ -701,9 +771,10 @@ export class AppController {
       const a = SurfAnalyticsEngine.analyzeSlot(slot, this.currentSpot, this.bundle.hiloPredictions);
 
       const tr = document.createElement("tr");
-      if (slot.timestamp === this.activeSlotTimestamp) {
-        tr.classList.add("row-active");
-      }
+      // Rows are 3-hour blocks, so the block holding the selected hour is the active one
+      const isActive = this.activeSlotTimestamp >= slot.timestamp &&
+        (i + 3 >= daySlice.length || this.activeSlotTimestamp < daySlice[i + 3].timestamp);
+      if (isActive) tr.classList.add("row-active");
 
       const timeStr = new Date(slot.timestamp).toLocaleTimeString([], { hour: "numeric" });
       const faceStr = this.isMetric
@@ -717,7 +788,8 @@ export class AppController {
         : `${Math.round(a.windMph)}mph ${a.windLabel}`;
 
       tr.innerHTML = `
-        <td><b>${timeStr}</b></td>
+        <td class="col-num">${isActive ? '<span class="eq"><i></i><i></i><i></i></span>' : i / 3 + 1}</td>
+        <td class="col-time"><b>${timeStr}</b></td>
         <td><b>${faceStr}</b></td>
         <td>${swellStr}</td>
         <td>${a.energyKj} kJ</td>
